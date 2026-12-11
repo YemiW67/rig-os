@@ -1,0 +1,16 @@
+#!/bin/bash
+# Mock git: "git clone <url> <dir>" makes a minimal Odysseus checkout.
+echo "git $*" >> "$MOCK_STATE/calls.log"
+[ "$1" = clone ] || { echo "mock git: unsupported $*" >&2; exit 2; }
+dir="$3"; mkdir -p "$dir/.git"
+cat > "$dir/${MOCK_ODYSSEUS_COMPOSE_NAME:-docker-compose.yml}" <<'YML'
+services:
+  odysseus:
+    image: ghcr.io/odysseus-dev/odysseus:latest
+    ports:
+      - "127.0.0.1:7011:7000"
+    environment:
+      - LLM_HOST=${LLM_HOST:-localhost}
+      - OLLAMA_BASE_URL=${OLLAMA_BASE_URL:-}
+YML
+echo "LLM_HOST=localhost" > "$dir/.env.example"

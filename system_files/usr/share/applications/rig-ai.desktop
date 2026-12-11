@@ -1,0 +1,33 @@
+[Desktop Entry]
+Type=Application
+Version=1.5
+Name=Local AI
+GenericName=Local AI Assistant
+Comment=Open the local AI assistant, or start, pause and check the AI stack
+Icon=applications-science
+Exec=rig-ai --notify open
+Terminal=false
+Categories=Utility;
+Keywords=ai;llm;ollama;odysseus;assistant;gpu;
+StartupNotify=false
+Actions=start;pause;resume;status;
+
+[Desktop Action start]
+Name=Start Local AI
+Icon=media-playback-start
+Exec=rig-ai --notify up
+
+[Desktop Action pause]
+Name=Pause Local AI (free the GPU)
+Icon=media-playback-pause
+Exec=rig-ai --notify pause
+
+[Desktop Action resume]
+Name=Resume Local AI
+Icon=media-playback-start
+Exec=rig-ai --notify resume
+
+[Desktop Action status]
+Name=Local AI Status
+Icon=utilities-system-monitor
+Exec=rig-ai --notify status

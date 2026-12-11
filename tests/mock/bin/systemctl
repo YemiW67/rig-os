@@ -1,0 +1,2 @@
+#!/bin/bash
+echo "systemctl $*" >> "$MOCK_STATE/calls.log"; [ ! -e "$MOCK_STATE/systemctl-fail" ]

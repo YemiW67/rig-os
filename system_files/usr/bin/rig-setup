@@ -1,0 +1,80 @@
+#!/bin/bash
+# rig-setup: one-time setup after switching this PC to rig-os. Safe to run again.
+set -euo pipefail
+
+ETC_GROUP="${RIG_ETC_GROUP:-/etc/group}"   # overridable for tests only
+
+if [ "$(id -u)" -ne 0 ]; then
+    exec sudo "$0" "$@"
+fi
+user="${SUDO_USER:-}"
+if [ -z "$user" ] || [ "$user" = "root" ]; then
+    echo "Run rig-setup as your normal user (it asks for sudo itself)." >&2
+    exit 1
+fi
+
+problems=0
+ok()   { printf '  [ok]   %s\n' "$*"; }
+warn() { printf '  [warn] %s\n' "$*"; problems=$((problems + 1)); }
+info() { printf '  [info] %s\n' "$*"; }
+
+echo "rig-os setup for user: $user"
+
+# 1. Docker group and service
+# On image-based Fedora the docker group can live only in /usr/lib/group, where
+# usermod cannot edit it; copy its definition (without members) into /etc/group.
+systemd-sysusers >/dev/null 2>&1 || true
+if ! grep -q '^docker:' "$ETC_GROUP"; then
+    line="$(getent group docker || true)"
+    if [ -n "$line" ]; then echo "${line%:*}:" >> "$ETC_GROUP"; fi
+fi
+if grep -q '^docker:' "$ETC_GROUP" && usermod -aG docker "$user"; then
+    ok "$user is in the docker group (log out and back in for it to apply)"
+else
+    warn "could not add $user to the docker group; reboot once and run rig-setup again"
+fi
+if systemctl enable --now docker.service >/dev/null 2>&1; then
+    ok "Docker is running"
+else
+    warn "Docker did not start: journalctl -u docker"
+fi
+
+# 2. Secure Boot (must stay on for anti-cheat and for Windows BitLocker)
+if command -v mokutil >/dev/null 2>&1; then
+    sb="$(mokutil --sb-state 2>/dev/null || true)"
+    if grep -qi enabled <<<"$sb"; then ok "Secure Boot is on"; else warn "Secure Boot is OFF"; fi
+fi
+
+# 3. NVIDIA driver
+if gpu="$(nvidia-smi --query-gpu=name,driver_version --format=csv,noheader 2>/dev/null)" && [ -n "$gpu" ]; then
+    ok "NVIDIA driver: $gpu"
+else
+    warn "nvidia-smi failed. If Secure Boot is on, enroll the key: ujust enroll-secure-boot-key"
+fi
+
+# 4. Container GPU support
+if command -v nvidia-container-runtime-hook >/dev/null 2>&1 || command -v nvidia-ctk >/dev/null 2>&1; then
+    ok "NVIDIA Container Toolkit installed"
+else
+    warn "NVIDIA Container Toolkit missing: containers will not see the GPU"
+fi
+
+# 5. Gaming bits Bazzite provides
+if [ -e /dev/ntsync ]; then ok "NTSYNC available for Proton"; else warn "/dev/ntsync missing (kernel too old or module not loaded)"; fi
+if command -v scxctl >/dev/null 2>&1; then
+    info "sched_ext schedulers are installed but off by default (see SETUP.md, Phase 5)"
+fi
+
+echo
+if [ "$problems" -eq 0 ]; then echo "All checks passed."; else echo "$problems check(s) need attention (see [warn] above)."; fi
+
+cat <<'EOF'
+
+Next steps (as your normal user, after logging out and back in):
+  rig-ai up                       # start Ollama on the GPU
+  rig-ai pull gpt-oss:20b         # daily model (~14 GB, fills the card)
+  rig-ai pull qwen2.5:7b          # small model that leaves room for light games
+  rig-ai pull nomic-embed-text    # embeddings for the assistant's document memory
+  rig-ai odysseus-setup           # the assistant
+  rig-ai open                     # or use "Local AI" in the app menu
+EOF

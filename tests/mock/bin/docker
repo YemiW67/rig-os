@@ -1,0 +1,162 @@
+#!/bin/bash
+# Mock docker CLI for the rig-os test harness. Keeps container/network state in
+# $MOCK_STATE and tells the mock Ollama server when the "ollama" or an
+# "odysseus" container starts or stops. Only the commands rig-ai uses are supported.
+
+S="${MOCK_STATE:?MOCK_STATE not set}"
+mkdir -p "$S/containers" "$S/labels" "$S/networks"
+echo "docker $*" >> "$S/calls.log"
+
+control() { curl -fsS -o /dev/null "$MOCK_OLLAMA_URL/__control/$1" 2>/dev/null || true; }
+
+set_state() {  # <name> running|exited
+    echo "$2" > "$S/containers/$1"
+    local svc
+    svc="$(sed -n 's/.*service=\([^;]*\).*/\1/p' "$S/labels/$1" 2>/dev/null)"
+    if [ "$1" = "ollama" ]; then
+        if [ "$2" = running ]; then control up; else control down; fi
+    elif [ "$svc" = "odysseus" ]; then
+        if [ "$2" = running ]; then control assistant-up; else control assistant-down; fi
+    fi
+}
+
+create() {  # <name> <project> <service>
+    echo "project=$2;service=$3" > "$S/labels/$1"
+    set_state "$1" running
+}
+
+list() {  # [-a] [--filter label=k=v]... [--format x]
+    local all=0 filters=()
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            -a|--all) all=1 ;;
+            --filter) shift; filters+=("${1#label=}") ;;
+            --format) shift ;;
+        esac
+        shift
+    done
+    local f name st ok
+    for f in "$S"/containers/*; do
+        [ -e "$f" ] || continue
+        name="$(basename "$f")"; st="$(cat "$f")"
+        [ "$all" = 1 ] || [ "$st" = running ] || continue
+        ok=1
+        for flt in "${filters[@]}"; do
+            grep -q "${flt#com.docker.compose.}" "$S/labels/$name" || ok=0
+        done
+        [ "$ok" = 1 ] && echo "$name"
+    done
+    return 0
+}
+
+compose() {
+    local file="" profiles=() sub
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            -f) shift; file="$1" ;;
+            --profile) shift; profiles+=("$1") ;;
+            *) break ;;
+        esac
+        shift
+    done
+    sub="$1"; shift || true
+    if [ -z "$file" ]; then
+        for c in compose.yaml compose.yml docker-compose.yml docker-compose.yaml; do
+            [ -f "$c" ] && file="$c" && break
+        done
+        [ -n "$file" ] || { echo "no configuration file provided: not found" >&2; return 14; }
+    fi
+    local info project svcs=() ext=()
+    info="$(node "$MOCK_LIB/compose-info.js" "$file")" || { echo "invalid compose file: $file" >&2; return 15; }
+    project="$(awk '$1=="project"{print $2}' <<<"$info")"
+    while read -r _ name cname prof; do
+        if [ "$prof" != "-" ]; then
+            local active=0 p
+            for p in "${profiles[@]}"; do [[ ",$prof," == *",$p,"* ]] && active=1; done
+            [ "$active" = 1 ] || continue
+        fi
+        [ "$cname" = "-" ] && cname="$project-$name-1"
+        svcs+=("$name:$cname")
+    done < <(grep '^service ' <<<"$info")
+    while read -r _ net; do ext+=("$net"); done < <(grep '^external-network ' <<<"$info")
+
+    case "$sub" in
+        up)
+            local n
+            for n in "${ext[@]}"; do
+                [ -e "$S/networks/$n" ] || { echo "network $n declared as external, but could not be found" >&2; return 1; }
+            done
+            local sc
+            for sc in "${svcs[@]}"; do
+                echo " Container ${sc#*:}  Started" >&2
+                create "${sc#*:}" "$project" "${sc%%:*}"
+            done
+            ;;
+        down)
+            local sc
+            for sc in "${svcs[@]}"; do
+                [ -e "$S/containers/${sc#*:}" ] || continue
+                set_state "${sc#*:}" exited
+                rm -f "$S/containers/${sc#*:}" "$S/labels/${sc#*:}"
+                echo " Container ${sc#*:}  Removed" >&2
+            done
+            ;;
+        ps)
+            printf 'NAME\tSTATUS\n'
+            local sc
+            for sc in "${svcs[@]}"; do
+                [ -e "$S/containers/${sc#*:}" ] && printf '%s\t%s\n' "${sc#*:}" "$(cat "$S/containers/${sc#*:}")"
+            done
+            ;;
+        logs) echo "mock logs for $project" ;;
+        *) echo "mock compose: unsupported '$sub'" >&2; return 2 ;;
+    esac
+}
+
+cmd="$1"; shift || true
+case "$cmd" in
+    info)
+        if [ -e "$S/docker-denied" ]; then
+            echo "permission denied while trying to connect to the Docker daemon socket" >&2; exit 1
+        fi
+        echo "Server Version: mock" ;;
+    compose) compose "$@" ;;
+    ps) list "$@" ;;
+    stop|start)
+        rc=0
+        for n in "$@"; do
+            if [ -e "$S/containers/$n" ]; then
+                if [ "$cmd" = stop ]; then set_state "$n" exited; else set_state "$n" running; fi
+                echo "$n"
+            else
+                echo "Error response from daemon: No such container: $n" >&2; rc=1
+            fi
+        done
+        exit $rc ;;
+    inspect)
+        [ "$1" = "-f" ] && shift 2
+        if [ -e "$S/containers/$1" ]; then
+            if [ "$(cat "$S/containers/$1")" = running ]; then echo true; else echo false; fi
+        else
+            echo "Error: No such object: $1" >&2; exit 1
+        fi ;;
+    network)
+        sub="$1"; net="$2"
+        case "$sub" in
+            inspect) [ -e "$S/networks/$net" ] ;;
+            create) touch "$S/networks/$net"; echo "mock-net-id" ;;
+        esac ;;
+    exec)
+        while [[ "$1" == -* ]]; do shift; done
+        ctr="$1"; shift
+        [ "$(cat "$S/containers/$ctr" 2>/dev/null)" = running ] || { echo "Error response from daemon: container $ctr is not running" >&2; exit 1; }
+        if [ "$1 $2" = "ollama pull" ]; then
+            curl -fsS -o /dev/null "$MOCK_OLLAMA_URL/api/pull" -d "{\"name\":\"$3\"}" && echo "pulling $3... success"
+        elif [ "$1 $2" = "ollama list" ]; then
+            echo "NAME"; curl -fsS "$MOCK_OLLAMA_URL/api/tags" | jq -r '.models[].name'
+        else
+            echo "mock exec: unsupported $*" >&2; exit 2
+        fi ;;
+    logs) echo "mock logs" ;;
+    *) echo "mock docker: unsupported command '$cmd'" >&2; exit 2 ;;
+esac

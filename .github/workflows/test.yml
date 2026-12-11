@@ -1,0 +1,30 @@
+---
+name: Test rig-os scripts
+on:
+  pull_request:
+    branches:
+      - main
+  push:
+    branches:
+      - main
+  schedule:
+    - cron: '35 9 * * *'  # daily, 30 minutes before the image build: catches upstream changes
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Synthetic environment tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      # ubuntu-latest already has bash, curl, jq, node/npm and shellcheck.
+      - name: Static checks and behaviour tests
+        run: bash tests/run-tests.sh
+
+      - name: Upstream availability (base image, repos, packages, models, Odysseus)
+        run: bash tests/check-upstream.sh

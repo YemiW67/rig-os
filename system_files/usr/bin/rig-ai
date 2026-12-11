@@ -1,0 +1,309 @@
+#!/bin/bash
+# rig-ai: run the local AI stack and hand the RTX 5080 back and forth with games.
+set -euo pipefail
+
+# Paths can be overridden for testing; the defaults are where the image installs them.
+COMPOSE_FILE="${RIG_COMPOSE_FILE:-/usr/share/rig-os/ai/compose.yaml}"
+OVERRIDE_FILE="${RIG_OVERRIDE_FILE:-/usr/share/rig-os/ai/odysseus.override.yaml}"
+NETWORK=rig-ai
+PROJECT=rig-ai
+OLLAMA_URL="${OLLAMA_URL:-http://127.0.0.1:11434}"
+ASSISTANT_URL="${RIG_ASSISTANT_URL:-http://localhost:7011}"
+STATE_DIR="${XDG_RUNTIME_DIR:-/tmp/rig-ai-$(id -u)}"
+CONFIG_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/rig-ai/config"
+PAUSE_MARK="$STATE_DIR/rig-ai.paused"   # container names that "pause" stopped
+GAME_COUNT="$STATE_DIR/rig-ai.games"    # games currently running under rig-game
+GAME_PAUSED="$STATE_DIR/rig-ai.game-paused"  # set when a game (not you) paused the stack
+QUIET="${RIG_QUIET:-0}"
+mkdir -p "$STATE_DIR" 2>/dev/null || true
+
+usage() {
+    cat <<'EOF'
+Usage: rig-ai [--notify] <command>
+
+  up [--voice]          start Ollama (and Kokoro text-to-speech with --voice)
+  down                  stop and remove the AI containers (downloaded models are kept)
+  status                what's running, the loaded model and GPU memory
+  open                  start the assistant if needed and open it in the browser
+  pull <model>          download a model, e.g.  rig-ai pull gpt-oss:20b
+  models                list downloaded models
+  unload                unload every model from VRAM now (containers keep running)
+  pause                 unload models and stop the containers (frees the GPU)
+  resume                start again whatever "pause" stopped
+  logs                  follow the Ollama logs
+  odysseus-setup [dir]  download Odysseus (default ~/odysseus) and connect it to Ollama
+
+  --notify              show the result as a desktop notification (used by the menu entries)
+EOF
+}
+
+# ---------- desktop notification wrapper ----------
+if [ "${1:-}" = "--notify" ]; then
+    shift
+    if out="$(RIG_QUIET=1 "$0" "$@" 2>&1)"; then rc=0; else rc=$?; fi
+    if [ -n "$out" ]; then
+        urgency=normal; [ "$rc" -eq 0 ] || urgency=critical
+        if command -v notify-send >/dev/null 2>&1; then
+            notify-send -a "Local AI" -i applications-science -u "$urgency" "Local AI" "$out" || echo "$out"
+        else
+            echo "$out"
+        fi
+    fi
+    exit "$rc"
+fi
+
+# ---------- helpers ----------
+die() { echo "$*" >&2; exit 1; }
+
+# Run a noisy command; in quiet mode show its output only if it fails.
+run() {
+    if [ "$QUIET" = "1" ]; then
+        local log
+        if log="$("$@" 2>&1)"; then return 0; fi
+        printf '%s\n' "$log" | tail -n 5 >&2
+        return 1
+    fi
+    "$@"
+}
+
+dc() { docker compose -f "$COMPOSE_FILE" "$@"; }
+
+require_docker() {
+    command -v docker >/dev/null 2>&1 || die "Docker is not installed. Is this the rig-os image? (sudo bootc status)"
+    docker info >/dev/null 2>&1 || die "Docker isn't reachable. Run 'rig-setup', then log out and back in."
+}
+
+ensure_network() {
+    docker network inspect "$NETWORK" >/dev/null 2>&1 || docker network create "$NETWORK" >/dev/null
+}
+
+ollama_up() { curl -fsS --max-time 2 "$OLLAMA_URL/api/version" >/dev/null 2>&1; }
+
+loaded_models() {
+    curl -fsS --max-time 5 "$OLLAMA_URL/api/ps" 2>/dev/null | jq -r '.models[]?.name' 2>/dev/null || true
+}
+
+project_containers() {  # [-a] -> names of this stack's containers (running only, or all with -a)
+    docker ps "$@" --filter "label=com.docker.compose.project=$PROJECT" --format '{{.Names}}' 2>/dev/null || true
+}
+
+service_running() {  # <compose service name> -> true if any container of it is running
+    [ -n "$(docker ps --filter "label=com.docker.compose.service=$1" --format '{{.Names}}' 2>/dev/null)" ]
+}
+
+odysseus_dir() {
+    local d=""
+    [ -f "$CONFIG_FILE" ] && d="$(sed -n 's/^ODYSSEUS_DIR=//p' "$CONFIG_FILE" | tail -n 1)"
+    echo "${d:-$HOME/odysseus}"
+}
+
+game_count() { local n=0; [ -f "$GAME_COUNT" ] && n="$(cat "$GAME_COUNT" 2>/dev/null || echo 0)"; [[ "$n" =~ ^[0-9]+$ ]] || n=0; echo "$n"; }
+
+unload_all() {
+    local m n=0
+    ollama_up || return 0
+    while IFS= read -r m; do
+        [ -n "$m" ] || continue
+        jq -n --arg m "$m" '{model: $m, keep_alive: 0}' |
+            curl -fsS --max-time 30 "$OLLAMA_URL/api/generate" -d @- >/dev/null || true
+        echo "Unloaded $m"
+        n=$((n + 1))
+    done < <(loaded_models)
+    [ "$n" -gt 0 ] || [ "${1:-}" = "--quiet-if-none" ] || echo "No model was loaded."
+}
+
+# ---------- commands ----------
+cmd_up() {
+    require_docker
+    ensure_network
+    if [ "${1:-}" = "--voice" ]; then
+        run dc --profile voice up -d
+    else
+        run dc up -d
+    fi
+    rm -f "$PAUSE_MARK" "$GAME_COUNT" "$GAME_PAUSED"
+    echo "Local AI started. Ollama: $OLLAMA_URL"
+}
+
+cmd_down() {
+    require_docker
+    run dc --profile voice down
+    rm -f "$PAUSE_MARK" "$GAME_COUNT" "$GAME_PAUSED"
+    echo "Local AI stopped and removed (models are kept)."
+}
+
+cmd_status() {
+    require_docker
+    local running all state model gpu games
+    running="$(project_containers | tr '\n' ' ')"
+    all="$(project_containers -a | tr '\n' ' ')"
+    games="$(game_count)"
+
+    if [[ " $running " == *" ollama "* ]]; then
+        state="running"
+        [[ " $running " == *" kokoro "* ]] && state="$state (voice on)"
+    elif [ -s "$PAUSE_MARK" ]; then
+        state="paused"
+        [ "$games" -gt 0 ] && state="$state while $games game(s) run"
+        state="$state; 'rig-ai resume' to restart"
+    elif [ -n "${all// /}" ]; then
+        state="stopped ('rig-ai up' to start)"
+    else
+        state="not started ('rig-ai up' to start)"
+    fi
+    printf '%-11s %s\n' "Local AI" "$state"
+
+    if ollama_up; then
+        model="$(curl -fsS "$OLLAMA_URL/api/ps" |
+            jq -r '[.models[]? | "\(.name), \((.size_vram / 1073741824 * 10 | floor) / 10) GB in VRAM"] | if length == 0 then "none loaded" else join("; ") end')" || model="unknown"
+        printf '%-11s %s\n' "Model" "$model"
+    fi
+
+    gpu="$(nvidia-smi --query-gpu=name,memory.used,memory.total --format=csv,noheader,nounits 2>/dev/null |
+        awk -F', *' 'NR==1 {printf "%s, %.1f of %.1f GB used", $1, $2/1024, $3/1024}')" || true
+    printf '%-11s %s\n' "GPU" "${gpu:-nvidia-smi not available}"
+
+    if service_running odysseus; then
+        printf '%-11s %s\n' "Assistant" "running at $ASSISTANT_URL"
+    elif [ -d "$(odysseus_dir)" ]; then
+        printf '%-11s %s\n' "Assistant" "installed, not running ('rig-ai open' starts it)"
+    else
+        printf '%-11s %s\n' "Assistant" "not installed ('rig-ai odysseus-setup')"
+    fi
+}
+
+cmd_pause() {
+    require_docker
+    local running
+    unload_all --quiet-if-none
+    running="$(project_containers)"
+    if [ -n "$running" ]; then
+        # shellcheck disable=SC2086  # one container name per word
+        docker stop $running >/dev/null
+        printf '%s\n' "$running" >> "$PAUSE_MARK"
+        echo "Local AI paused; the GPU is free."
+    else
+        echo "Local AI was not running."
+    fi
+}
+
+cmd_resume() {
+    require_docker
+    rm -f "$GAME_COUNT" "$GAME_PAUSED"
+    if [ -s "$PAUSE_MARK" ]; then
+        # shellcheck disable=SC2046
+        docker start $(sort -u "$PAUSE_MARK") >/dev/null
+        rm -f "$PAUSE_MARK"
+        echo "Local AI resumed."
+    else
+        rm -f "$PAUSE_MARK"
+        echo "Not paused; nothing to resume ('rig-ai up' starts the stack)."
+    fi
+}
+
+# Used by rig-game: the first game pauses the AI, the last one to exit resumes it.
+# Only what a game paused is resumed; a stack you paused or stopped yourself stays that way.
+cmd_game_start() {
+    local n
+    n=$(( $(game_count) + 1 ))
+    echo "$n" > "$GAME_COUNT"
+    if [ "$n" -eq 1 ] && [ -n "$(project_containers)" ]; then
+        cmd_pause
+        touch "$GAME_PAUSED"
+    fi
+}
+
+cmd_game_end() {
+    local n
+    n=$(( $(game_count) - 1 ))
+    if [ "$n" -gt 0 ]; then
+        echo "$n" > "$GAME_COUNT"
+        echo "$n game(s) still running; Local AI stays paused."
+    else
+        rm -f "$GAME_COUNT"
+        if [ -e "$GAME_PAUSED" ]; then cmd_resume; fi
+    fi
+}
+
+cmd_open() {
+    require_docker
+    local dir
+    dir="$(odysseus_dir)"
+    [ -d "$dir" ] || die "The assistant isn't installed yet. Run: rig-ai odysseus-setup"
+    if [ "$(game_count)" -gt 0 ]; then
+        die "A game is running under rig-game; Local AI stays paused until it exits."
+    fi
+    if ! ollama_up; then
+        if [ -s "$PAUSE_MARK" ]; then cmd_resume >/dev/null; else cmd_up >/dev/null; fi
+    fi
+    if ! service_running odysseus; then
+        ensure_network
+        (cd "$dir" && run docker compose up -d) || die "Could not start the assistant: cd $dir && docker compose up -d"
+    fi
+    for _ in $(seq 1 "${RIG_OPEN_WAIT:-30}"); do
+        curl -fsS --max-time 2 -o /dev/null "$ASSISTANT_URL" 2>/dev/null && break
+        sleep 1
+    done
+    if command -v xdg-open >/dev/null 2>&1; then
+        xdg-open "$ASSISTANT_URL" >/dev/null 2>&1 &
+    else
+        echo "Open $ASSISTANT_URL in your browser."
+    fi
+}
+
+cmd_pull() {
+    [ -n "${1:-}" ] || { usage; exit 1; }
+    require_docker
+    service_running ollama || die "Ollama isn't running. Start it with: rig-ai up"
+    if [ -t 0 ] && [ -t 1 ]; then
+        docker exec -it ollama ollama pull "$1"
+    else
+        docker exec ollama ollama pull "$1"
+    fi
+}
+
+cmd_odysseus_setup() {
+    require_docker
+    local dir="${1:-$HOME/odysseus}" override
+    if [ ! -d "$dir/.git" ]; then
+        git clone https://github.com/odysseus-dev/odysseus.git "$dir"
+    fi
+    [ -f "$dir/.env" ] || cp "$dir/.env.example" "$dir/.env"
+    # Name the override after whichever compose file Odysseus uses, so compose loads it automatically.
+    if [ -f "$dir/compose.yaml" ] || [ -f "$dir/compose.yml" ]; then
+        override=compose.override.yaml
+    else
+        override=docker-compose.override.yml
+    fi
+    cp "$OVERRIDE_FILE" "$dir/$override"
+    mkdir -p "$(dirname "$CONFIG_FILE")"
+    echo "ODYSSEUS_DIR=$dir" > "$CONFIG_FILE"
+    ensure_network
+    cat <<EOF
+Odysseus is ready in $dir (connected to Ollama through $override).
+
+Start it and open it with:   rig-ai open
+First admin password:        cd "$dir" && docker compose logs odysseus
+
+Login stays on (AUTH_ENABLED=true, LOCALHOST_BYPASS=false are Odysseus's defaults;
+keep them, because its agents can run commands and read email).
+EOF
+}
+
+case "${1:-}" in
+    up)             cmd_up "${2:-}" ;;
+    down)           cmd_down ;;
+    status)         cmd_status ;;
+    open)           cmd_open ;;
+    pull)           cmd_pull "${2:-}" ;;
+    models)         require_docker; docker exec ollama ollama list ;;
+    unload)         unload_all ;;
+    pause)          cmd_pause ;;
+    resume)         cmd_resume ;;
+    game-start)     cmd_game_start ;;
+    game-end)       cmd_game_end ;;
+    logs)           require_docker; docker logs -f --tail 100 ollama ;;
+    odysseus-setup) cmd_odysseus_setup "${2:-}" ;;
+    -h|--help|help|"") usage ;;
+    *) echo "Unknown command: $1" >&2; usage >&2; exit 1 ;;
+esac

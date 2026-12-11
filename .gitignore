@@ -1,0 +1,12 @@
+cosign.key
+# the cosign download (~190 MB) is a tool, not part of the image
+cosign*.exe
+_build_*
+output
+_build-*/**
+*_chunkah_*
+*_rpm-ostree_*
+
+# test suite
+tests/node_modules/
+tests/.cache/

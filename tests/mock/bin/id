@@ -1,0 +1,2 @@
+#!/bin/bash
+if [ "$1" = "-u" ] && [ -n "${MOCK_UID:-}" ]; then echo "$MOCK_UID"; else /usr/bin/id "$@"; fi

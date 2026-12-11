@@ -1,0 +1,62 @@
+# rig-os local AI stack. Managed with:  rig-ai up | down | status | pause | resume
+#
+#   ollama  - model server on the RTX 5080, reachable at http://127.0.0.1:11434 from this PC
+#             and at http://ollama:11434 from other containers on the "rig-ai" network.
+#   kokoro  - optional text-to-speech (OpenAI-compatible /v1/audio/speech), started with
+#             "rig-ai up --voice". The image name is not verified for Dec 2026; check it
+#             before relying on it.
+#
+# Odysseus (the assistant UI) runs from its own folder and joins the "rig-ai" network;
+# see "rig-ai odysseus-setup".
+
+name: rig-ai
+
+services:
+  ollama:
+    image: docker.io/ollama/ollama:latest
+    container_name: ollama
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:11434:11434"   # localhost only: Ollama has no login of its own
+    volumes:
+      - ollama-models:/root/.ollama
+    environment:
+      OLLAMA_KEEP_ALIVE: "5m"          # unload an idle model after 5 minutes
+      OLLAMA_FLASH_ATTENTION: "1"      # needed for the quantized KV cache below
+      OLLAMA_KV_CACHE_TYPE: "q8_0"     # roughly halves context memory
+      OLLAMA_CONTEXT_LENGTH: "16384"   # default is 4096; raise for research tasks if VRAM allows
+      OLLAMA_MAX_LOADED_MODELS: "1"    # one model at a time on a 16 GB card
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    networks: [rig-ai]
+
+  kokoro:
+    profiles: [voice]
+    image: ghcr.io/remsky/kokoro-fastapi-gpu:latest
+    container_name: kokoro
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8880:8880"
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    networks: [rig-ai]
+
+volumes:
+  ollama-models:
+
+# Shared with the Odysseus compose project, so both treat it as external.
+# "rig-ai up" creates it if it does not exist yet.
+networks:
+  rig-ai:
+    name: rig-ai
+    external: true

@@ -1,0 +1,30 @@
+#!/bin/bash
+# rig-game: Steam launch-option wrapper that frees the GPU from the local AI stack
+# while a game runs, then brings it back when the game exits.
+#
+# Steam > game > Properties > Launch Options:   rig-game %command%
+# Combine with other wrappers in any order, e.g.: rig-game gamemoderun %command%
+#
+# Several games at once are fine: the first one pauses Local AI and the last one
+# to exit resumes it. If Local AI wasn't running, nothing is started afterwards.
+
+if [ "$#" -eq 0 ]; then
+    echo "Usage: rig-game <command...>   (in Steam: rig-game %command%)" >&2
+    exit 2
+fi
+
+ended=0
+# shellcheck disable=SC2329  # called by the EXIT trap
+finish() {
+    if [ "$ended" -eq 0 ]; then
+        ended=1
+        rig-ai game-end >/dev/null 2>&1 || true
+    fi
+}
+trap finish EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+rig-ai game-start >/dev/null 2>&1 || true
+"$@"
+exit $?

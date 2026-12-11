@@ -1,0 +1,16 @@
+# Copied into your Odysseus folder by "rig-ai odysseus-setup" as its compose override file.
+# It joins the Odysseus container to the rig-ai network and points it at the rig-ai
+# Ollama, so models (and embeddings for document memory) show up without manual setup.
+# Voice: if you started it with "rig-ai up --voice", Kokoro is at http://kokoro:8880/v1.
+services:
+  odysseus:
+    environment:
+      - LLM_HOST=ollama
+      - OLLAMA_BASE_URL=http://ollama:11434/v1
+    networks:
+      - default
+      - rig-ai
+
+networks:
+  rig-ai:
+    external: true

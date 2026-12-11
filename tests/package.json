@@ -1,0 +1,10 @@
+{
+  "name": "rig-os-tests",
+  "private": true,
+  "description": "Validation helpers for the rig-os test suite (YAML + Compose schema)",
+  "dependencies": {
+    "ajv": "^8.17.1",
+    "ajv-formats": "^3.0.1",
+    "yaml": "^2.8.1"
+  }
+}

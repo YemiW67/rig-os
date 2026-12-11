@@ -1,0 +1,10 @@
+#!/bin/bash
+# Mock nvidia-smi: RTX 5080, memory use follows the mock Ollama's loaded models.
+[ -e "$MOCK_STATE/no-gpu" ] && { echo "NVIDIA-SMI has failed" >&2; exit 9; }
+case "$*" in
+  *name,driver_version*) echo "NVIDIA GeForce RTX 5080, 620.85.02" ;;
+  *memory.used,memory.total*nounits*)
+    used=$(curl -fsS "$MOCK_OLLAMA_URL/__control/state" 2>/dev/null | jq -r '.vramMiB // 0'); used=$(( ${used:-0} + 600 ))
+    echo "NVIDIA GeForce RTX 5080, $used, 16303" ;;
+  *) echo "mock nvidia-smi" ;;
+esac

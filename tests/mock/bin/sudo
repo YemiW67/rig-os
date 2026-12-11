@@ -1,0 +1,2 @@
+#!/bin/bash
+echo "sudo $*" >> "$MOCK_STATE/calls.log"; echo "mock sudo: refusing to escalate in tests" >&2; exit 1

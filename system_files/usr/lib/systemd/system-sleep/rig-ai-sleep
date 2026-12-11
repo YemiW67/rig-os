@@ -1,0 +1,33 @@
+#!/bin/bash
+# rig-ai-sleep: keep the local AI stack on the GPU across suspend/resume.
+# After a resume, CUDA apps can lose the GPU until the nvidia_uvm module is reloaded
+# (Ollama then silently falls back to the CPU). Stop the stack's containers before
+# sleep, reload nvidia_uvm after waking, then start the same containers again.
+# systemd runs this as root with $1 = pre|post and $2 = suspend|hibernate|...
+
+RUN_DIR="${RIG_RUN_DIR:-/run}"
+MARK="$RUN_DIR/rig-ai-sleep.stopped"
+DELAY="${RIG_RESUME_DELAY:-3}"
+
+case "${1:-}" in
+    pre)
+        running="$(docker ps --filter label=com.docker.compose.project=rig-ai --format '{{.Names}}' 2>/dev/null)"
+        if [ -n "$running" ]; then
+            # shellcheck disable=SC2086  # one container name per word
+            timeout 30 docker stop $running >/dev/null 2>&1
+            printf '%s\n' "$running" > "$MARK"
+        fi
+        ;;
+    post)
+        if lsmod | grep -q '^nvidia_uvm'; then
+            modprobe -r nvidia_uvm 2>/dev/null && modprobe nvidia_uvm 2>/dev/null
+        fi
+        if [ -s "$MARK" ]; then
+            names="$(tr '\n' ' ' < "$MARK")"
+            rm -f "$MARK"
+            # shellcheck disable=SC2086
+            ( sleep "$DELAY"; docker start $names >/dev/null 2>&1 ) &
+        fi
+        ;;
+esac
+exit 0

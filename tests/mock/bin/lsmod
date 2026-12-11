@@ -1,0 +1,4 @@
+#!/bin/bash
+echo "Module                  Size  Used by"
+echo "nvidia_uvm           4194304  0"
+echo "nvidia              14680064  1 nvidia_uvm"

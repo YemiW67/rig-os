@@ -1,0 +1,2 @@
+#!/bin/bash
+if [ -e "$MOCK_STATE/sb-off" ]; then echo "SecureBoot disabled"; else echo "SecureBoot enabled"; fi
