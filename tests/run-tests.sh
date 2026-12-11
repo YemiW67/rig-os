@@ -160,6 +160,7 @@ expect_has "resume restarts ollama" "$(running ollama)" "true"
 
 section "rig-game: GPU hand-off"
 chat gpt-oss:20b
+# shellcheck disable=SC2016  # single quotes on purpose: the inner bash expands these
 rig-game bash -c 'docker inspect -f "{{.State.Running}}" ollama > "$MOCK_STATE/during"; curl -fsS "$MOCK_OLLAMA_URL/__control/state" > "$MOCK_STATE/during-state"; exit 7'
 rc=$?
 expect_rc "game exit code passes through" 7 "$rc"
@@ -169,6 +170,7 @@ expect_has "AI back after the game" "$(running ollama)" "true"
 expect_has "voice back after the game" "$(running kokoro)" "true"
 [ ! -e "$XDG_RUNTIME_DIR/rig-ai.games" ] && pass "game counter cleared" || fail "game counter left behind"
 
+# shellcheck disable=SC2016  # single quotes on purpose: the inner bash expands these
 rig-game bash -c '
   rig-game bash -c "exit 0"
   docker inspect -f "{{.State.Running}}" ollama > "$MOCK_STATE/nested-after-inner"
