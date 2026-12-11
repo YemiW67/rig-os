@@ -3,8 +3,8 @@
 #   ollama  - model server on the RTX 5080, reachable at http://127.0.0.1:11434 from this PC
 #             and at http://ollama:11434 from other containers on the "rig-ai" network.
 #   kokoro  - optional text-to-speech (OpenAI-compatible /v1/audio/speech), started with
-#             "rig-ai up --voice". The image name is not verified for Dec 2026; check it
-#             before relying on it.
+#             "rig-ai up --voice". Third-party image (github.com/remsky/Kokoro-FastAPI);
+#             tests/check-upstream.sh confirms it still exists.
 #
 # Odysseus (the assistant UI) runs from its own folder and joins the "rig-ai" network;
 # see "rig-ai odysseus-setup".

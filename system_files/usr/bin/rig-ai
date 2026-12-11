@@ -9,13 +9,23 @@ NETWORK=rig-ai
 PROJECT=rig-ai
 OLLAMA_URL="${OLLAMA_URL:-http://127.0.0.1:11434}"
 ASSISTANT_URL="${RIG_ASSISTANT_URL:-http://localhost:7011}"
-STATE_DIR="${XDG_RUNTIME_DIR:-/tmp/rig-ai-$(id -u)}"
+if [ -n "${XDG_RUNTIME_DIR:-}" ]; then
+    STATE_DIR="$XDG_RUNTIME_DIR"
+else
+    # No per-user runtime folder (cron, su, ssh): use a private one in /tmp, and refuse
+    # one that another account created first or replaced with a symlink.
+    STATE_DIR="/tmp/rig-ai-$(id -u)"
+    mkdir -m 700 "$STATE_DIR" 2>/dev/null || true
+    if [ -L "$STATE_DIR" ] || [ ! -d "$STATE_DIR" ] || [ ! -O "$STATE_DIR" ]; then
+        echo "rig-ai: $STATE_DIR is not a folder you own; refusing to use it." >&2
+        exit 1
+    fi
+fi
 CONFIG_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/rig-ai/config"
 PAUSE_MARK="$STATE_DIR/rig-ai.paused"   # container names that "pause" stopped
 GAME_COUNT="$STATE_DIR/rig-ai.games"    # games currently running under rig-game
 GAME_PAUSED="$STATE_DIR/rig-ai.game-paused"  # set when a game (not you) paused the stack
 QUIET="${RIG_QUIET:-0}"
-mkdir -p "$STATE_DIR" 2>/dev/null || true
 
 usage() {
     cat <<'EOF'
@@ -269,6 +279,18 @@ cmd_odysseus_setup() {
         git clone https://github.com/odysseus-dev/odysseus.git "$dir"
     fi
     [ -f "$dir/.env" ] || cp "$dir/.env.example" "$dir/.env"
+    # Keep every port Odysseus publishes on this PC only, even if its defaults change.
+    # Docker-published ports bypass the firewall, so a LAN-wide bind is worth a warning.
+    local var value
+    for var in APP_BIND CHROMADB_BIND NTFY_BIND; do
+        value="$(sed -n "s/^$var=//p" "$dir/.env" | tail -n 1)"
+        if [ -z "$value" ]; then
+            [ -z "$(tail -c 1 "$dir/.env")" ] || echo >> "$dir/.env"
+            echo "$var=127.0.0.1" >> "$dir/.env"
+        elif [ "$value" != 127.0.0.1 ] && [ "$value" != localhost ]; then
+            echo "Warning: $var=$value in $dir/.env makes Odysseus reachable from other machines." >&2
+        fi
+    done
     # Name the override after whichever compose file Odysseus uses, so compose loads it automatically.
     if [ -f "$dir/compose.yaml" ] || [ -f "$dir/compose.yml" ]; then
         override=compose.override.yaml

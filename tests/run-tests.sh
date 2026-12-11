@@ -123,6 +123,21 @@ rm -f "$MOCK_STATE/docker-denied"
 out="$(rig-ai pull gpt-oss:20b 2>&1)"; rc=$?
 expect_rc "pull before up fails" 1 "$rc"; expect_has "pull before up explains" "$out" "Ollama isn't running"
 
+section "rig-ai: private state folder"
+uid=$((70000 + RANDOM)); sdir="/tmp/rig-ai-$uid"; rm -rf "$sdir"
+out="$(env -u XDG_RUNTIME_DIR MOCK_UID=$uid rig-ai status 2>&1)"; rc=$?
+expect_rc "works without XDG_RUNTIME_DIR" 0 "$rc"
+[ -d "$sdir" ] && [ -O "$sdir" ] && pass "creates its own private folder in /tmp" || fail "no private state folder"
+rm -rf "$sdir"
+if [ "$(uname -s)" = Linux ]; then
+    mkdir -p "$MOCK_STATE/elsewhere"; ln -s "$MOCK_STATE/elsewhere" "$sdir"
+    out="$(env -u XDG_RUNTIME_DIR MOCK_UID=$uid rig-ai status 2>&1)"; rc=$?
+    expect_rc "refuses a planted symlink" 1 "$rc"; expect_has "explains the refusal" "$out" "refusing to use it"
+    rm -f "$sdir"
+else
+    echo "  SKIP  symlink test (Linux only)"
+fi
+
 section "rig-ai: start, models, status"
 out="$(rig-ai status)"; expect_has "status before first start" "$out" "not started"
 out="$(rig-ai up 2>&1)"; rc=$?
@@ -239,6 +254,14 @@ expect_rc "open refuses while a game runs" 1 "$rc"; expect_has "open explains th
 rm -f "$XDG_RUNTIME_DIR/rig-ai.games"
 MOCK_ODYSSEUS_COMPOSE_NAME=compose.yaml rig-ai odysseus-setup "$MOCK_STATE/ody2" >/dev/null 2>&1
 [ -f "$MOCK_STATE/ody2/compose.override.yaml" ] && pass "override follows compose.yaml naming" || fail "override name wrong for compose.yaml"
+for v in APP_BIND CHROMADB_BIND NTFY_BIND; do
+    expect_has "setup pins $v to this PC" "$(cat "$HOME/odysseus/.env")" "$v=127.0.0.1"
+done
+mkdir -p "$MOCK_STATE/ody3/.git"; printf 'LLM_HOST=localhost\nAPP_BIND=0.0.0.0' > "$MOCK_STATE/ody3/.env"
+out="$(rig-ai odysseus-setup "$MOCK_STATE/ody3" 2>&1)"
+expect_has "setup warns about a LAN-wide bind" "$out" "Warning: APP_BIND=0.0.0.0"
+expect_has "setup keeps your own APP_BIND" "$(cat "$MOCK_STATE/ody3/.env")" "APP_BIND=0.0.0.0"
+expect_has "setup adds missing binds on a new line" "$(sed -n 3p "$MOCK_STATE/ody3/.env")" "CHROMADB_BIND=127.0.0.1"
 
 section "Desktop menu entries (run each Exec line)"
 desktop="$ROOT/system_files/usr/share/applications/rig-ai.desktop"
@@ -261,6 +284,7 @@ expect_has "post: nvidia_uvm reloaded" "$(cat "$MOCK_STATE/calls.log")" "modprob
 for _ in $(seq 1 30); do [ "$(running ollama)" = true ] && [ "$(running kokoro)" = true ] && break; sleep 0.2; done
 expect_has "post: ollama restarted" "$(running ollama)" "true"
 expect_has "post: kokoro restarted" "$(running kokoro)" "true"
+expect_has "post: restart runs from a systemd timer, not the hook" "$(cat "$MOCK_STATE/calls.log")" "systemd-run --quiet --no-block --on-active=0"
 rig-ai down >/dev/null 2>&1; : > "$MOCK_STATE/calls.log"
 rig-ai-sleep pre suspend; rig-ai-sleep post suspend; sleep 0.3
 expect_not "nothing running: no containers started after resume" "$(cat "$MOCK_STATE/calls.log")" "docker start"

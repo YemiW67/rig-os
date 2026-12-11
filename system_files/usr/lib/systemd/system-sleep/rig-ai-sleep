@@ -25,8 +25,14 @@ case "${1:-}" in
         if [ -s "$MARK" ]; then
             names="$(tr '\n' ' ' < "$MARK")"
             rm -f "$MARK"
-            # shellcheck disable=SC2086
-            ( sleep "$DELAY"; docker start $names >/dev/null 2>&1 ) &
+            # Restart them from a transient systemd timer: a background job started here
+            # would be killed as soon as the suspend service finishes.
+            # shellcheck disable=SC2086  # one container name per word
+            if ! systemd-run --quiet --no-block --on-active="$DELAY" --timer-property=AccuracySec=1s \
+                    --description="Restart Local AI after resume" \
+                    "$(command -v docker)" start $names >/dev/null 2>&1; then
+                ( sleep "$DELAY"; docker start $names >/dev/null 2>&1 ) &
+            fi
         fi
         ;;
 esac
