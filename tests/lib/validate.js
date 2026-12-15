@@ -155,6 +155,15 @@ check(froms.includes('ghcr.io/ublue-os/bazzite-nvidia-open:stable'), 'Containerf
 check(/RUN bootc container lint/.test(cf), 'Containerfile ends with bootc container lint');
 for (const m of cf.matchAll(/^COPY\s+(\S+)\s/gm)) check(fs.existsSync(path.join(ROOT, m[1])), `COPY source ${m[1]} exists`);
 const build = read(path.join(ROOT, 'build_files', 'build.sh'));
+// Every /ctx/... path build.sh uses must exist in the "ctx" stage as the Containerfile lays it
+// out (COPY <src> <dst>): build_files/ lands at /ctx itself, system_files/ at /ctx/system_files.
+const ctxCopies = [...cf.matchAll(/^COPY\s+(\S+)\s+(\S+)\s*$/gm)].map((m) => ({ src: m[1], dst: m[2].replace(/\/+$/, '') || '/' }));
+for (const m of build.matchAll(/\/ctx\/([^\s"')]+)/g)) {
+  const inCtx = '/' + m[1].replace(/\/+$/, '');
+  const hit = ctxCopies.filter((c) => inCtx === c.dst || inCtx.startsWith(c.dst === '/' ? '/' : c.dst + '/')).sort((a, b) => b.dst.length - a.dst.length)[0];
+  const local = hit ? path.join(ROOT, hit.src, inCtx.slice(hit.dst === '/' ? 1 : hit.dst.length + 1)) : null;
+  check(local && fs.existsSync(local), `build.sh path /ctx/${m[1]} exists in the build context (${local ? path.relative(ROOT, local) : 'no COPY covers it'})`);
+}
 for (const m of build.matchAll(/^chmod\s+\d+\s+(.+)$/gm)) {
   for (const target of m[1].trim().split(/\s+/)) {
     check(fs.existsSync(path.join(ROOT, 'system_files', target)), `build.sh chmod target ${target} is shipped in system_files`);

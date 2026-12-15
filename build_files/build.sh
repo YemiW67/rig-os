@@ -42,7 +42,8 @@ dnf5 install -y jq nvtop
 # The public key and registries.d file come from system_files/etc; this adds the
 # matching policy.json entry. The PC turns enforcement on once with
 # "bootc switch --enforce-container-sigpolicy" (SETUP.md, Phase 2).
-bash /ctx/build_files/sign-policy.sh /etc/containers/policy.json /etc/pki/containers/rig-os.pub ghcr.io/yemiw67/rig-os
+# (build_files/ is mounted at /ctx during the build, see the Containerfile)
+bash /ctx/sign-policy.sh /etc/containers/policy.json /etc/pki/containers/rig-os.pub ghcr.io/yemiw67/rig-os
 
 ### 6. Optional extras (uncomment to add, then push)
 # Checked against Fedora 45 on 11 Dec 2026 (tests/check-upstream.sh --all re-checks them).
