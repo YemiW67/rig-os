@@ -61,7 +61,12 @@ fi
 
 section "Executable bits in git"
 if git -C "$ROOT" rev-parse >/dev/null 2>&1; then
-    for s in build_files/build.sh system_files/usr/bin/rig-ai system_files/usr/bin/rig-game system_files/usr/bin/rig-setup system_files/usr/lib/systemd/system-sleep/rig-ai-sleep; do
+    # Windows checkouts do not record the executable bit, so a script added there
+    # arrives on Linux as 100644 unless git is told. Every shipped script and every
+    # mock must be 100755 in the index.
+    exes=(build_files/build.sh build_files/sign-policy.sh system_files/usr/bin/rig-ai system_files/usr/bin/rig-game system_files/usr/bin/rig-setup system_files/usr/lib/systemd/system-sleep/rig-ai-sleep)
+    for m in "$ROOT"/tests/mock/bin/*; do exes+=("tests/mock/bin/$(basename "$m")"); done
+    for s in "${exes[@]}"; do
         mode="$(git -C "$ROOT" ls-files -s -- "$s" | awk '{print $1}')"
         if [ "$mode" = "100755" ]; then pass "$s is 100755"; else fail "$s mode is '${mode:-untracked}' (git update-index --chmod=+x $s)"; fi
     done
