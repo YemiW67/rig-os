@@ -9,16 +9,17 @@ rig-os is your own Linux build: Bazzite (KDE, NVIDIA open driver) plus a local A
 | Path | What it does |
 |---|---|
 | `Containerfile` | Starts from `ghcr.io/ublue-os/bazzite-nvidia-open:stable` (open NVIDIA modules, needed for RTX 50) and runs the build script |
-| `build_files/build.sh` | Adds Docker + compose, the NVIDIA Container Toolkit (if the base lacks it), `jq` and `nvtop`; optional CoolerControl block |
+| `build_files/build.sh` | Adds the docker CLI + compose (served by each user's rootless Podman, no root daemon), the NVIDIA Container Toolkit (if the base lacks it), `jq` and `nvtop`, and the rule that rig-os updates must carry your cosign signature; optional CoolerControl block |
 | `image-template.env` | Image name (`rig-os`) and your GitHub username |
 | `system_files/usr/bin/rig-ai` | Start/stop/pause the AI stack, pull models, open the assistant, show status |
 | `system_files/usr/bin/rig-game` | Steam wrapper: pauses the AI stack while games run |
-| `system_files/usr/bin/rig-setup` | One-time setup after switching (docker group, checks) |
+| `system_files/usr/bin/rig-setup` | One-time setup after switching (starts your container service, checks) |
 | `system_files/usr/share/applications/rig-ai.desktop` | **Local AI** in the app menu: click to open the assistant; right-click for Start / Pause / Resume / Status (results show as notifications) |
 | `system_files/usr/share/rig-os/ai/compose.yaml` | Ollama on the GPU (+ optional Kokoro voice) |
 | `system_files/usr/share/rig-os/ai/odysseus.override.yaml` | Connects the Odysseus assistant to Ollama automatically |
 | `system_files/usr/lib/systemd/system-sleep/rig-ai-sleep` | Keeps the AI stack on the GPU after suspend/resume |
-| `system_files/usr/lib/sysusers.d/rig-docker.conf` | Makes sure the `docker` group exists |
+| `system_files/usr/lib/environment.d/60-rig-docker-host.conf` | Points the `docker` command at your own Podman socket |
+| `system_files/etc/pki/containers/rig-os.pub`, `system_files/etc/containers/registries.d/rig-os.yaml`, `build_files/sign-policy.sh` | Your public signing key and the policy that makes the PC verify every rig-os update against it |
 | `tests/` | Test suite (mock Linux environment) and upstream checks; see "Testing" below |
 | `.github/workflows/test.yml` | Runs the tests on GitHub on every push and daily |
 | `windows/phase0-check.ps1` | Read-only readiness check in Windows |
@@ -96,7 +97,7 @@ The image rebuilds every day (10:05 UTC), so Bazzite's updates flow into it auto
    - `/`: the rest, btrfs
 
    Bazzite's dual-boot guide at https://docs.bazzite.gg has screenshots of these screens.
-4. After the first boot, enroll the NVIDIA signing key: `ujust enroll-secure-boot-key`. Reboot, choose **Enroll MOK** in the blue MokManager screen, and enter the password `universalblue`. Then `nvidia-smi` should show the RTX 5080.
+4. After the first boot, enroll the NVIDIA signing key: `ujust enroll-secure-boot-key`. Reboot, choose **Enroll MOK** in the blue MokManager screen, and enter the password `universalblue`. Then `nvidia-smi` should show your card.
 
    If MokManager never appears, the usual workaround is to turn Secure Boot off, enroll, and turn it back on. Turning Secure Boot off trips BitLocker, so if BitLocker is on, have the recovery key ready first.
 5. Switch to your image:
@@ -107,12 +108,20 @@ The image rebuilds every day (10:05 UTC), so Bazzite's updates flow into it auto
    ```
 
    `sudo bootc status` should now show `rig-os`. To start Windows, use the firmware boot menu or the BIOS boot order.
+6. **Turn on signature checking.** Stock Bazzite accepts any image from ghcr.io, so the first switch above was not verified. Your image carries your public key and a policy saying rig-os must be signed with it; once you are booted into rig-os, make bootc enforce that for every later update:
+
+   ```bash
+   jq '.transports.docker["ghcr.io/yemiw67/rig-os"]' /etc/containers/policy.json   # must not print null
+   sudo bootc switch --enforce-container-sigpolicy ghcr.io/yemiw67/rig-os:latest
+   sudo bootc status --format=json | jq -r .spec.image.signature                   # containerPolicy
+   ```
+
+   No reboot is needed if nothing new was pulled. From now on `bootc upgrade` (and Bazzite's automatic updater) refuses an image that is unsigned or signed with another key: the error says "A signature was required" or "signature verification failed", and the running system is left untouched. If that ever happens, fix the signing step in GitHub Actions and push again; `sudo bootc rollback` also works as usual.
 
 ## Phase 3 — One-time setup and the AI runtime
 
 ```bash
-rig-setup                     # docker group + checks (asks for sudo)
-# log out and back in
+rig-setup                     # starts your container service + checks (asks for sudo)
 rig-ai up                     # start Ollama on the GPU
 rig-ai pull gpt-oss:20b       # daily model, ~14 GB: fills the card
 rig-ai pull qwen3:14b         # alternative daily model
@@ -126,11 +135,11 @@ rig-ai status
 ```
 Local AI    running
 Model       gpt-oss:20b, 13.9 GB in VRAM
-GPU         NVIDIA GeForce RTX 5080, 14.5 of 15.9 GB used
+GPU         NVIDIA GeForce RTX 50xx, 14.5 of 15.9 GB used
 Assistant   running at http://localhost:7011
 ```
 
-Quick test: `docker exec -it ollama ollama run qwen2.5:7b "Say hi"`.
+Quick test: `docker exec -it ollama ollama run qwen2.5:7b "Say hi"`. Containers run in your own rootless Podman: the `docker` command talks to it through a per-user socket (set for new logins by `/usr/lib/environment.d`; `rig-ai` sets it itself). If plain `docker` commands say the daemon is unreachable in the session where you ran `rig-setup`, log out and back in once.
 
 ## Phase 4 — The assistant (Odysseus)
 
@@ -163,6 +172,7 @@ Check that:
 - [ ] `nvidia-smi` shows the 620-series driver, and `rig-ai status` shows the model in VRAM.
 - [ ] After suspend and resume, `rig-ai status` still shows GPU use (not CPU).
 - [ ] Launching a game with `rig-game` frees the GPU (`nvidia-smi` in another terminal).
+- [ ] `sudo bootc status --format=json | jq -r .spec.image.signature` prints `containerPolicy` (updates are signature-checked).
 - [ ] Rolling back works: `sudo bootc rollback && systemctl reboot`, then switch forward again with `sudo bootc upgrade` (or pick the older entry in the boot menu).
 
 **Changing your OS:** edit `build.sh` or `system_files/`, push, wait for the green build, then `sudo bootc upgrade && systemctl reboot` (Bazzite also updates on its own).
@@ -176,7 +186,7 @@ bash tests/run-tests.sh        # static checks + behaviour tests in a mock Linux
 bash tests/check-upstream.sh   # is everything the build downloads still there?
 ```
 
-- **`run-tests.sh`** runs the real `rig-ai`, `rig-game`, `rig-setup` and suspend-hook scripts against a mock `docker` CLI, a mock Ollama/Odysseus HTTP server, and mock `nvidia-smi`, `systemctl`, `usermod`, `mokutil` and so on. It also:
+- **`run-tests.sh`** runs the real `rig-ai`, `rig-game`, `rig-setup` and suspend-hook scripts against a mock `docker`/`podman` CLI, a mock Ollama/Odysseus HTTP server, and mock `nvidia-smi`, `systemctl`, `usermod`, `mokutil` and so on. It also:
   - checks every YAML file
   - validates the compose files against the official Compose schema
   - merges the override onto Odysseus's real compose file
@@ -194,6 +204,8 @@ What the tests can't cover: the real image build (GitHub Actions does that on ev
 
 ## Not verified yet
 
+- Rootless containers on the real PC: the GPU hand-off relies on Podman 6 reading the NVIDIA toolkit's CDI spec (`nvidia-ctk cdi list` should show `nvidia.com/gpu=all`). If `rig-ai up` starts Ollama on the CPU, check that first; `systemctl restart nvidia-cdi-refresh.service` regenerates the spec.
+- Signature enforcement end to end (Phase 2, step 6): the policy files are tested, but the first real `bootc switch --enforce-container-sigpolicy` happens on your PC.
 - Whether Easy Anti-Cheat Linux v2 trusts an image *derived* from Bazzite. The kernel is unchanged, so it should, but nobody has confirmed it.
 - The full image build has only been checked piece by piece: each package, repo and base image is confirmed to exist for Fedora 45, but the first real build runs on GitHub after you push.
 - Hyprland isn't packaged for Fedora 45 (neither in Fedora nor the usual COPR as of Dec 2026), so it's left out.

@@ -67,7 +67,10 @@ const ollama = stack.services && stack.services.ollama;
 check(ollama && ollama.container_name === 'ollama', 'ollama service uses container_name "ollama" (rig-ai relies on it)');
 check(ollama && (ollama.ports || []).every((p) => String(p).startsWith('127.0.0.1:')), 'Ollama port is bound to localhost only');
 const gpu = (s) => ((((s || {}).deploy || {}).resources || {}).reservations || {}).devices || [];
-check(gpu(ollama).some((d) => d.driver === 'nvidia' && (d.capabilities || []).includes('gpu')), 'Ollama reserves the NVIDIA GPU');
+const cdi = (s) => gpu(s).some((d) => d.driver === 'cdi' && (d.device_ids || []).includes('nvidia.com/gpu=all') && (d.capabilities || []).includes('gpu'));
+check(cdi(ollama), 'Ollama reserves the GPU through CDI (driver: nvidia is ignored by Podman)');
+check(cdi(stack.services && stack.services.kokoro), 'Kokoro reserves the GPU through CDI');
+for (const [n, s] of Object.entries(stack.services || {})) if (cdi(s)) check((s.security_opt || []).includes('label=disable'), `${n}: GPU container disables SELinux labelling (needed for /dev/nvidia*)`);
 const kokoro = stack.services && stack.services.kokoro;
 check(kokoro && (kokoro.profiles || []).includes('voice'), 'Kokoro only starts with the "voice" profile');
 check(kokoro && kokoro.container_name === 'kokoro', 'kokoro service uses container_name "kokoro"');
@@ -163,6 +166,16 @@ for (const f of shipped) {
   check(build.includes(target), `${target} is made executable by build.sh`);
 }
 check(!/dnf5[^\n]*\b(kernel|akmod|dkms)/.test(build), 'build.sh installs no kernel, akmods or dkms packages (keeps Secure Boot signing)');
+check(/docker-ce-cli/.test(build) && /docker-compose-plugin/.test(build), 'build.sh installs the docker CLI and compose plugin');
+check(!/^\s*(docker-ce|containerd\.io)\s*\\?\s*$/m.test(build) && !/systemctl enable docker\.service/.test(build), 'build.sh installs no root Docker daemon');
+check(/systemctl --global enable podman\.socket podman-restart\.service/.test(build), 'build.sh enables the per-user Podman socket and container restart');
+const envd = read(path.join(ROOT, 'system_files', 'usr', 'lib', 'environment.d', '60-rig-docker-host.conf'));
+check(/^DOCKER_HOST=unix:\/\/\$\{XDG_RUNTIME_DIR\}\/podman\/podman\.sock$/m.test(envd), 'environment.d points the docker CLI at the user Podman socket');
+const pub = path.join(ROOT, 'system_files', 'etc', 'pki', 'containers', 'rig-os.pub');
+check(fs.existsSync(pub) && read(pub) === read(path.join(ROOT, 'cosign.pub')), 'the public key shipped in the image matches cosign.pub');
+check(/sign-policy\.sh \/etc\/containers\/policy\.json \/etc\/pki\/containers\/rig-os\.pub ghcr\.io\/yemiw67\/rig-os/.test(build), 'build.sh adds the rig-os signature policy');
+const regd = read(path.join(ROOT, 'system_files', 'etc', 'containers', 'registries.d', 'rig-os.yaml'));
+check(/ghcr\.io\/yemiw67\/rig-os:\s*\n\s*use-sigstore-attachments: true/.test(regd), 'registries.d enables sigstore attachments for ghcr.io/yemiw67/rig-os');
 const envFile = read(path.join(ROOT, 'image-template.env'));
 check(/^IMAGE_NAME=rig-os$/m.test(envFile), 'image-template.env: IMAGE_NAME=rig-os');
 if (/YOUR_GITHUB_USERNAME/.test(envFile)) soft('image-template.env: REPO_ORGANIZATION is still the placeholder');

@@ -1,2 +1,7 @@
 #!/bin/bash
+# Mock nvidia-ctk: "cdi list" shows the GPU unless the test planted no-cdi.
+if [ "$1" = cdi ] && [ "$2" = list ]; then
+    [ -e "$MOCK_STATE/no-cdi" ] && exit 0
+    printf 'nvidia.com/gpu=0\nnvidia.com/gpu=all\n'; exit 0
+fi
 echo "NVIDIA Container Toolkit CLI version 1.18.0 (mock)"

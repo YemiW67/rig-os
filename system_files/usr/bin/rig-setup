@@ -2,8 +2,6 @@
 # rig-setup: one-time setup after switching this PC to rig-os. Safe to run again.
 set -euo pipefail
 
-ETC_GROUP="${RIG_ETC_GROUP:-/etc/group}"   # overridable for tests only
-
 if [ "$(id -u)" -ne 0 ]; then
     exec sudo "$0" "$@"
 fi
@@ -20,43 +18,41 @@ info() { printf '  [info] %s\n' "$*"; }
 
 echo "rig-os setup for user: $user"
 
-# 1. Docker group and service
-# On image-based Fedora the docker group can live only in /usr/lib/group, where
-# usermod cannot edit it; copy its definition (without members) into /etc/group.
-systemd-sysusers >/dev/null 2>&1 || true
-if ! grep -q '^docker:' "$ETC_GROUP"; then
-    line="$(getent group docker || true)"
-    if [ -n "$line" ]; then echo "${line%:*}:" >> "$ETC_GROUP"; fi
-fi
-if grep -q '^docker:' "$ETC_GROUP" && usermod -aG docker "$user"; then
-    ok "$user is in the docker group (log out and back in for it to apply)"
+# 1. Containers: the docker CLI talks to your own rootless Podman. There is no root
+#    daemon and no docker group, so a program running as you cannot become root
+#    through a container socket. Lingering lets your Podman service and the AI
+#    containers start at boot, before you log in.
+if loginctl enable-linger "$user" >/dev/null 2>&1; then
+    ok "$user's services may start at boot (linger)"
 else
-    warn "could not add $user to the docker group; reboot once and run rig-setup again"
+    warn "loginctl enable-linger $user failed; the AI stack will start at login instead"
 fi
-if systemctl enable --now docker.service >/dev/null 2>&1; then
-    ok "Docker is running"
+if systemctl --user -M "$user@" start podman.socket podman-restart.service >/dev/null 2>&1; then
+    ok "container service is running for $user"
 else
-    warn "Docker did not start: journalctl -u docker"
+    warn "container service not started yet: log out and back in (it starts with your session)"
+fi
+if v="$(podman --version 2>/dev/null)"; then ok "$v"; else warn "podman is missing: is this the rig-os image? (sudo bootc status)"; fi
+if docker compose version >/dev/null 2>&1; then ok "docker CLI and compose plugin present"; else warn "docker CLI or compose plugin missing"; fi
+
+# 2. GPU for containers: the NVIDIA toolkit writes a CDI spec that rootless Podman reads
+if grep -q 'nvidia.com/gpu=all' <<<"$(nvidia-ctk cdi list 2>/dev/null)"; then
+    ok "GPU visible to containers (CDI device nvidia.com/gpu=all)"
+else
+    warn "no CDI spec for the GPU yet: systemctl restart nvidia-cdi-refresh.service, then run rig-setup again"
 fi
 
-# 2. Secure Boot (must stay on for anti-cheat and for Windows BitLocker)
+# 3. Secure Boot (must stay on for anti-cheat and for Windows BitLocker)
 if command -v mokutil >/dev/null 2>&1; then
     sb="$(mokutil --sb-state 2>/dev/null || true)"
     if grep -qi enabled <<<"$sb"; then ok "Secure Boot is on"; else warn "Secure Boot is OFF"; fi
 fi
 
-# 3. NVIDIA driver
+# 4. NVIDIA driver
 if gpu="$(nvidia-smi --query-gpu=name,driver_version --format=csv,noheader 2>/dev/null)" && [ -n "$gpu" ]; then
     ok "NVIDIA driver: $gpu"
 else
     warn "nvidia-smi failed. If Secure Boot is on, enroll the key: ujust enroll-secure-boot-key"
-fi
-
-# 4. Container GPU support
-if command -v nvidia-container-runtime-hook >/dev/null 2>&1 || command -v nvidia-ctk >/dev/null 2>&1; then
-    ok "NVIDIA Container Toolkit installed"
-else
-    warn "NVIDIA Container Toolkit missing: containers will not see the GPU"
 fi
 
 # 5. Gaming bits Bazzite provides
@@ -68,13 +64,14 @@ fi
 echo
 if [ "$problems" -eq 0 ]; then echo "All checks passed."; else echo "$problems check(s) need attention (see [warn] above)."; fi
 
-cat <<'EOF'
+cat <<'TXT'
 
-Next steps (as your normal user, after logging out and back in):
+Next steps (as your normal user):
   rig-ai up                       # start Ollama on the GPU
   rig-ai pull gpt-oss:20b         # daily model (~14 GB, fills the card)
   rig-ai pull qwen2.5:7b          # small model that leaves room for light games
   rig-ai pull nomic-embed-text    # embeddings for the assistant's document memory
   rig-ai odysseus-setup           # the assistant
   rig-ai open                     # or use "Local AI" in the app menu
-EOF
+If rig-ai says the container service isn't running, log out and back in once.
+TXT

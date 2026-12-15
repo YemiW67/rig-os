@@ -1,0 +1,6 @@
+#!/bin/bash
+# Mock runuser: "runuser -u NAME -- cmd..." just runs cmd (and logs the user it was for).
+echo "runuser $*" >> "$MOCK_STATE/calls.log"
+[ "$1" = -u ] && shift 2
+[ "$1" = -- ] && shift
+exec "$@"

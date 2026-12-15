@@ -1,0 +1,2 @@
+#!/bin/bash
+echo "loginctl $*" >> "$MOCK_STATE/calls.log"

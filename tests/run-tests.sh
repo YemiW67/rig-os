@@ -15,7 +15,7 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/.." && pwd)"
 BIN="$ROOT/system_files/usr/bin"
 SLEEP_HOOK="$ROOT/system_files/usr/lib/systemd/system-sleep/rig-ai-sleep"
-SCRIPTS=("$ROOT/build_files/build.sh" "$BIN/rig-ai" "$BIN/rig-game" "$BIN/rig-setup" "$SLEEP_HOOK" "$HERE/check-upstream.sh" "$HERE/run-tests.sh" "$HERE/mock/bin/docker")
+SCRIPTS=("$ROOT/build_files/build.sh" "$ROOT/build_files/sign-policy.sh" "$BIN/rig-ai" "$BIN/rig-game" "$BIN/rig-setup" "$SLEEP_HOOK" "$HERE/check-upstream.sh" "$HERE/run-tests.sh" "$HERE/mock/bin/docker")
 
 P=0; F=0
 pass() { printf '  PASS  %s\n' "$*"; P=$((P + 1)); }
@@ -84,6 +84,22 @@ if out="$(node "$HERE/lib/validate.js" 2>&1)"; then rc=0; else rc=$?; fi
 echo "$out" | grep -v '^validate.js:' | sed 's/^/  /'
 P=$((P + $(grep -c '  PASS  ' <<<"$out"))); F=$((F + $(grep -c '  FAIL  ' <<<"$out")))
 [ "$rc" -eq 0 ] || [ "$(grep -c '  FAIL  ' <<<"$out")" -gt 0 ] || fail "validate.js crashed: $(tail -3 <<<"$out")"
+
+section "Image signature policy (build_files/sign-policy.sh)"
+pol="$(mktemp)"; cat > "$pol" <<'JSON'
+{"default":[{"type":"reject"}],"transports":{"docker":{"":[{"type":"insecureAcceptAnything"}],"ghcr.io/ublue-os":[{"type":"sigstoreSigned","keyPaths":["/etc/pki/containers/ublue-os.pub"],"signedIdentity":{"type":"matchRepository"}}]},"docker-daemon":{"":[{"type":"insecureAcceptAnything"}]}}}
+JSON
+if bash "$ROOT/build_files/sign-policy.sh" "$pol" "$ROOT/cosign.pub" ghcr.io/yemiw67/rig-os >/dev/null; then pass "policy script succeeds on a Universal Blue shaped policy"; else fail "policy script failed"; fi
+expect_has "rig-os entry added" "$(jq -c '.transports.docker["ghcr.io/yemiw67/rig-os"]' "$pol")" '"type":"sigstoreSigned"'
+expect_has "rig-os entry matches the repository" "$(jq -c '.transports.docker["ghcr.io/yemiw67/rig-os"][0].signedIdentity' "$pol")" '{"type":"matchRepository"}'
+expect_has "Universal Blue entry kept" "$(jq -c '.transports.docker["ghcr.io/ublue-os"][0].type' "$pol")" '"sigstoreSigned"'
+expect_has "default still rejects" "$(jq -c .default "$pol")" '[{"type":"reject"}]'
+bash "$ROOT/build_files/sign-policy.sh" "$pol" "$ROOT/cosign.pub" ghcr.io/yemiw67/rig-os >/dev/null
+expect_has "running it twice leaves one entry" "$(jq '.transports.docker["ghcr.io/yemiw67/rig-os"] | length' "$pol")" "1"
+echo '{"default":[{"type":"insecureAcceptAnything"}],"transports":{}}' > "$pol"
+if bash "$ROOT/build_files/sign-policy.sh" "$pol" "$ROOT/cosign.pub" ghcr.io/yemiw67/rig-os >/dev/null 2>&1; then fail "policy script accepted an unexpected base policy"; else pass "policy script refuses an unexpected base policy (build would fail loudly)"; fi
+if bash "$ROOT/build_files/sign-policy.sh" "$pol" "$ROOT/does-not-exist.pub" ghcr.io/yemiw67/rig-os >/dev/null 2>&1; then fail "policy script accepted a missing key"; else pass "policy script refuses a missing key"; fi
+rm -f "$pol"
 
 # ======================================================================
 # Synthetic environment
@@ -284,8 +300,10 @@ done < <(sed -n 's/^Exec=//p' "$desktop")
 section "Suspend/resume hook"
 rig-ai up --voice >/dev/null 2>&1; chat gpt-oss:20b
 : > "$MOCK_STATE/calls.log"
-export RIG_RUN_DIR="$MOCK_STATE/runroot" RIG_RESUME_DELAY=0; mkdir -p "$RIG_RUN_DIR"
+export RIG_RUN_DIR="$MOCK_STATE/runroot" RIG_RUN_USER_DIR="$MOCK_STATE/run-user" RIG_RESUME_DELAY=0
+mkdir -p "$RIG_RUN_DIR" "$RIG_RUN_USER_DIR/1000/podman"; : > "$RIG_RUN_USER_DIR/1000/podman/podman.sock"
 rig-ai-sleep pre suspend
+expect_has "pre: containers handled as their owner, not root" "$(cat "$MOCK_STATE/calls.log")" "runuser -u gamer -- env XDG_RUNTIME_DIR=$RIG_RUN_USER_DIR/1000"
 expect_has "pre: ollama stopped" "$(running ollama)" "false"
 expect_has "pre: kokoro stopped" "$(running kokoro)" "false"
 rig-ai-sleep post suspend
@@ -294,35 +312,44 @@ expect_has "post: nvidia_uvm reloaded" "$(cat "$MOCK_STATE/calls.log")" "modprob
 for _ in $(seq 1 30); do [ "$(running ollama)" = true ] && [ "$(running kokoro)" = true ] && break; sleep 0.2; done
 expect_has "post: ollama restarted" "$(running ollama)" "true"
 expect_has "post: kokoro restarted" "$(running kokoro)" "true"
-expect_has "post: restart runs from a systemd timer, not the hook" "$(cat "$MOCK_STATE/calls.log")" "systemd-run --quiet --no-block --on-active=0"
+expect_has "post: restart runs from a timer in the user's systemd, not the hook" "$(cat "$MOCK_STATE/calls.log")" "systemd-run --user --quiet --no-block --on-active=0"
 rig-ai down >/dev/null 2>&1; : > "$MOCK_STATE/calls.log"
 rig-ai-sleep pre suspend; rig-ai-sleep post suspend; sleep 0.3
-expect_not "nothing running: no containers started after resume" "$(cat "$MOCK_STATE/calls.log")" "docker start"
+expect_not "nothing running: no containers started after resume" "$(cat "$MOCK_STATE/calls.log")" "podman start"
+rm -f "$RIG_RUN_USER_DIR/1000/podman/podman.sock"; rig-ai up >/dev/null 2>&1; : > "$MOCK_STATE/calls.log"
+rig-ai-sleep pre suspend
+expect_not "no user container service: the hook leaves containers alone" "$(cat "$MOCK_STATE/calls.log")" "podman stop"
+: > "$RIG_RUN_USER_DIR/1000/podman/podman.sock"
 
 section "rig-setup"
-export RIG_ETC_GROUP="$MOCK_STATE/group"
-printf 'root:x:0:\nwheel:x:10:gamer\n' > "$RIG_ETC_GROUP"
+: > "$MOCK_STATE/calls.log"
 MOCK_UID=1000 rig-setup >/dev/null 2>&1; rc=$?
 expect_rc "non-root run hands over to sudo" 1 "$rc"; expect_has "sudo was used" "$(cat "$MOCK_STATE/calls.log")" "sudo"
 out="$(MOCK_UID=0 rig-setup 2>&1)"; rc=$?
 expect_rc "plain root run is refused" 1 "$rc"; expect_has "root run explains" "$out" "normal user"
-out="$(MOCK_UID=0 SUDO_USER=gamer MOCK_DOCKER_GID=975 rig-setup 2>&1)"; rc=$?
+out="$(MOCK_UID=0 SUDO_USER=gamer rig-setup 2>&1)"; rc=$?
 expect_rc "setup completes" 0 "$rc"
-expect_has "docker group copied into /etc/group" "$(cat "$RIG_ETC_GROUP")" "docker:x:975:"
-expect_has "user added to docker group" "$(cat "$MOCK_STATE/calls.log")" "usermod -aG docker gamer"
-expect_has "reports docker group" "$out" "[ok]   gamer is in the docker group"
+expect_has "lingering enabled for the user" "$(cat "$MOCK_STATE/calls.log")" "loginctl enable-linger gamer"
+expect_has "user container service started" "$(cat "$MOCK_STATE/calls.log")" "systemctl --user -M gamer@ start podman.socket podman-restart.service"
+expect_has "reports the container service" "$out" "[ok]   container service is running for gamer"
+expect_has "reports podman" "$out" "[ok]   podman version 6.2.1"
+expect_has "reports the docker CLI" "$out" "[ok]   docker CLI and compose plugin present"
+expect_has "reports the GPU CDI device" "$out" "[ok]   GPU visible to containers (CDI device nvidia.com/gpu=all)"
+expect_not "no docker group anywhere" "$out" "docker group"
+expect_not "no root daemon started" "$(cat "$MOCK_STATE/calls.log")" "docker.service"
 expect_has "reports Secure Boot" "$out" "[ok]   Secure Boot is on"
 expect_has "reports NVIDIA driver" "$out" "NVIDIA GeForce RTX 5080, 620.85.02"
-expect_has "reports container toolkit" "$out" "NVIDIA Container Toolkit installed"
 expect_has "mentions next steps" "$out" "rig-ai odysseus-setup"
-MOCK_UID=0 SUDO_USER=gamer MOCK_DOCKER_GID=975 rig-setup >/dev/null 2>&1
-expect_has "re-run does not duplicate the group" "$(grep -c '^docker:' "$RIG_ETC_GROUP")" "1"
-touch "$MOCK_STATE/sb-off" "$MOCK_STATE/no-gpu"
-out="$(MOCK_UID=0 SUDO_USER=gamer MOCK_DOCKER_GID=975 rig-setup 2>&1)"
+if [ -e /dev/ntsync ]; then expect_has "all checks pass" "$out" "All checks passed."; else skip "all checks pass (no /dev/ntsync on this machine)"; fi
+touch "$MOCK_STATE/sb-off" "$MOCK_STATE/no-gpu" "$MOCK_STATE/no-cdi" "$MOCK_STATE/systemctl-fail"
+out="$(MOCK_UID=0 SUDO_USER=gamer rig-setup 2>&1)"
 expect_has "warns when Secure Boot is off" "$out" "[warn] Secure Boot is OFF"
 expect_has "warns when the NVIDIA driver is missing" "$out" "ujust enroll-secure-boot-key"
-expect_has "counts problems" "$out" "check(s) need attention"
-rm -f "$MOCK_STATE/sb-off" "$MOCK_STATE/no-gpu"
+expect_has "warns when the GPU has no CDI spec" "$out" "nvidia-cdi-refresh.service"
+expect_has "warns when the user service is not up yet" "$out" "log out and back in"
+n=4; [ -e /dev/ntsync ] || n=5   # ntsync is missing on the test machine itself
+expect_has "counts problems" "$out" "$n check(s) need attention"
+rm -f "$MOCK_STATE/sb-off" "$MOCK_STATE/no-gpu" "$MOCK_STATE/no-cdi" "$MOCK_STATE/systemctl-fail"
 
 # ======================================================================
 printf '\nResult: %d passed, %d failed\n' "$P" "$F"

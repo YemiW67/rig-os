@@ -15,15 +15,14 @@ cp -avf "/ctx/system_files"/. /
 chmod 0755 /usr/bin/rig-ai /usr/bin/rig-game /usr/bin/rig-setup
 chmod 0755 /usr/lib/systemd/system-sleep/rig-ai-sleep
 
-### 2. Docker Engine + compose plugin
-# Same method Bazzite's own DX build uses: add Docker's repo, keep it disabled,
-# enable it only for this install.
+### 2. docker CLI + compose plugin, served by rootless Podman (no root daemon)
+# Bazzite ships Podman. Each user's own podman.socket speaks the Docker API, so the
+# familiar "docker" and "docker compose" commands work without a docker group, which
+# would have been passwordless root. Docker's repo is added the way Bazzite's DX build
+# does it: kept disabled, enabled only for this install.
 dnf5 config-manager addrepo --from-repofile="https://download.docker.com/linux/fedora/docker-ce.repo"
 dnf5 config-manager setopt docker-ce-stable.enabled=0
 dnf5 install --enable-repo="docker-ce-stable" -y \
-    containerd.io \
-    docker-buildx-plugin \
-    docker-ce \
     docker-ce-cli \
     docker-compose-plugin
 
@@ -39,7 +38,13 @@ fi
 ### 4. Small tools used by rig-ai
 dnf5 install -y jq nvtop
 
-### 5. Optional extras (uncomment to add, then push)
+### 5. Require our cosign signature on rig-os updates
+# The public key and registries.d file come from system_files/etc; this adds the
+# matching policy.json entry. The PC turns enforcement on once with
+# "bootc switch --enforce-container-sigpolicy" (SETUP.md, Phase 2).
+bash /ctx/build_files/sign-policy.sh /etc/containers/policy.json /etc/pki/containers/rig-os.pub ghcr.io/yemiw67/rig-os
+
+### 6. Optional extras (uncomment to add, then push)
 # Checked against Fedora 45 on 11 Dec 2026 (tests/check-upstream.sh --all re-checks them).
 #
 # Hyprland (tiling desktop): as of Dec 2026 it is NOT packaged for Fedora 45, neither in
@@ -54,5 +59,7 @@ dnf5 install -y jq nvtop
 # dnf5 -y copr disable codifryed/CoolerControl
 # systemctl enable coolercontrold.service
 
-### 6. Services
-systemctl enable docker.service
+### 7. Services
+# Every user gets a Podman API socket and a restart of their "unless-stopped" containers
+# at login (or at boot, once rig-setup enables lingering for the user).
+systemctl --global enable podman.socket podman-restart.service

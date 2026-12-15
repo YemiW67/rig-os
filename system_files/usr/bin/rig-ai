@@ -26,6 +26,9 @@ PAUSE_MARK="$STATE_DIR/rig-ai.paused"   # container names that "pause" stopped
 GAME_COUNT="$STATE_DIR/rig-ai.games"    # games currently running under rig-game
 GAME_PAUSED="$STATE_DIR/rig-ai.game-paused"  # set when a game (not you) paused the stack
 QUIET="${RIG_QUIET:-0}"
+# Containers run in your own rootless Podman; the docker CLI reaches it through this
+# socket. Login sessions get the same value from /usr/lib/environment.d.
+export DOCKER_HOST="${DOCKER_HOST:-unix://${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/podman/podman.sock}"
 # Odysseus (the assistant) is pinned to a reviewed commit and image; bump both together.
 ODYSSEUS_REF="${RIG_ODYSSEUS_REF:-57c3bcea9fab5a45b3b5a3f6b122cc7fa8471f16}"   # dev branch, 2026-12-11
 ODYSSEUS_IMAGE="${RIG_ODYSSEUS_IMAGE:-ghcr.io/odysseus-dev/odysseus:1.0.3@sha256:5117c5e07e5976095ce213e601277ff372e0387a67de34c5fd59a3de723e6113}"
@@ -82,8 +85,8 @@ run() {
 dc() { docker compose -f "$COMPOSE_FILE" "$@"; }
 
 require_docker() {
-    command -v docker >/dev/null 2>&1 || die "Docker is not installed. Is this the rig-os image? (sudo bootc status)"
-    docker info >/dev/null 2>&1 || die "Docker isn't reachable. Run 'rig-setup', then log out and back in."
+    command -v docker >/dev/null 2>&1 || die "The docker CLI is not installed. Is this the rig-os image? (sudo bootc status)"
+    docker info >/dev/null 2>&1 || die "The container service isn't running. Run 'rig-setup' once; if it still fails, log out and back in (or: systemctl --user start podman.socket)."
 }
 
 ensure_network() {

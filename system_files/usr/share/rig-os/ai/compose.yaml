@@ -31,9 +31,10 @@ services:
       resources:
         reservations:
           devices:
-            - driver: nvidia
-              count: all
+            - driver: cdi                        # rootless Podman reads the toolkit's CDI spec
+              device_ids: ["nvidia.com/gpu=all"]
               capabilities: [gpu]
+    security_opt: ["label=disable"]            # SELinux would otherwise block /dev/nvidia*
     networks: [rig-ai]
 
   kokoro:
@@ -47,9 +48,10 @@ services:
       resources:
         reservations:
           devices:
-            - driver: nvidia
-              count: all
+            - driver: cdi                        # rootless Podman reads the toolkit's CDI spec
+              device_ids: ["nvidia.com/gpu=all"]
               capabilities: [gpu]
+    security_opt: ["label=disable"]            # SELinux would otherwise block /dev/nvidia*
     networks: [rig-ai]
 
 volumes:

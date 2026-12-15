@@ -6,6 +6,8 @@
 S="${MOCK_STATE:?MOCK_STATE not set}"
 mkdir -p "$S/containers" "$S/labels" "$S/networks"
 echo "docker $*" >> "$S/calls.log"
+if [ "${1:-}" = compose ] && [ "${2:-}" = version ]; then echo "Docker Compose version v5.0.0 (mock)"; exit 0; fi
+if [ "${1:-}" = --version ]; then echo "podman version 6.2.1 (mock)"; exit 0; fi
 
 control() { curl -fsS -o /dev/null "$MOCK_OLLAMA_URL/__control/$1" 2>/dev/null || true; }
 
