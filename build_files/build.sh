@@ -27,7 +27,7 @@ dnf5 install --enable-repo="docker-ce-stable" -y \
     docker-ce-cli \
     docker-compose-plugin
 
-### 3. NVIDIA Container Toolkit (lets containers use the RTX 5080)
+### 3. NVIDIA Container Toolkit (lets containers use the GPU)
 if ! rpm -q nvidia-container-toolkit >/dev/null 2>&1; then
     curl -fsSL -o /etc/yum.repos.d/nvidia-container-toolkit.repo \
         https://nvidia.github.io/libnvidia-container/stable/rpm/nvidia-container-toolkit.repo
@@ -47,7 +47,7 @@ dnf5 install -y jq nvtop
 # in Fedora 45 if you want them with another compositor:
 # dnf5 install -y waybar rofi
 #
-# CoolerControl for fan curves (from its COPR). The MSI board's fan chip may still
+# CoolerControl for fan curves (from its COPR). The board's fan chip may still
 # need an out-of-tree driver, which rule 2 above forbids; BIOS fan curves are the fallback.
 # dnf5 -y copr enable codifryed/CoolerControl
 # dnf5 install -y coolercontrol

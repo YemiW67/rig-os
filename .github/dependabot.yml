@@ -9,3 +9,8 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+  # The AI stack's images are pinned by tag and digest; this proposes new releases.
+  - package-ecosystem: "docker-compose"
+    directory: "/system_files/usr/share/rig-os/ai"
+    schedule:
+      interval: "weekly"

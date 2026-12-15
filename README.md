@@ -1,6 +1,6 @@
 # rig-os
 
-A custom [Bazzite](https://bazzite.gg) image for one gaming and local-AI PC (Ryzen 7 9800X3D, RTX 5080 16 GB, 32 GB RAM). It's built and signed every day by GitHub Actions from Universal Blue's [image-template](https://github.com/ublue-os/image-template).
+A custom [Bazzite](https://bazzite.gg) image for a gaming and local-AI PC (AMD Ryzen, NVIDIA RTX 50-series). It's built and signed every day by GitHub Actions from Universal Blue's [image-template](https://github.com/ublue-os/image-template).
 
 - **Base:** `ghcr.io/ublue-os/bazzite-nvidia-open:stable` (KDE, NVIDIA open kernel modules)
 - **Adds:** Docker + compose, NVIDIA Container Toolkit, an Ollama-based local AI stack (`rig-ai`) with a **Local AI** app-menu entry, a Steam wrapper that frees the GPU for games (`rig-game`), and a suspend/resume fix for CUDA

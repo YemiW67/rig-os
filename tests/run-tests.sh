@@ -94,7 +94,7 @@ export PATH="$HERE/mock/bin:$BIN:$SLEEP_DIR:$PATH"
 export RIG_COMPOSE_FILE="$ROOT/system_files/usr/share/rig-os/ai/compose.yaml"
 export RIG_OVERRIDE_FILE="$ROOT/system_files/usr/share/rig-os/ai/odysseus.override.yaml"
 export XDG_RUNTIME_DIR="$MOCK_STATE/run" XDG_CONFIG_HOME="$MOCK_STATE/config" HOME="$MOCK_STATE/home"
-export RIG_OPEN_WAIT=3 RIG_QUIET=0
+export RIG_OPEN_WAIT=3 RIG_QUIET=0 RIG_ODYSSEUS_REF=0123abcd0123abcd0123abcd0123abcd0123abcd
 mkdir -p "$XDG_RUNTIME_DIR" "$HOME"
 unset MOCK_UID SUDO_USER
 
@@ -257,11 +257,21 @@ MOCK_ODYSSEUS_COMPOSE_NAME=compose.yaml rig-ai odysseus-setup "$MOCK_STATE/ody2"
 for v in APP_BIND CHROMADB_BIND NTFY_BIND; do
     expect_has "setup pins $v to this PC" "$(cat "$HOME/odysseus/.env")" "$v=127.0.0.1"
 done
+expect_has "setup pins the Odysseus checkout to the reviewed commit" "$(cat "$MOCK_STATE/calls.log")" "checkout --quiet --detach 0123abcd0123abcd"
+expect_has "setup pins the Odysseus image by digest" "$(cat "$HOME/odysseus/.env")" "ODYSSEUS_IMAGE=ghcr.io/odysseus-dev/odysseus:1.0.3@sha256:"
+out="$(rig-ai odysseus-setup 2>&1)"
+expect_has "setup names the pinned version" "$out" "Pinned version:              ghcr.io/odysseus-dev/odysseus:1.0.3"
+expect_not "re-run on a pinned checkout is quiet" "$out" "recommends"
+mkdir -p "$MOCK_STATE/ody4/.git"; echo feedfacefeedface > "$MOCK_STATE/ody4/.git/HEAD-mock"; cp "$HOME/odysseus/.env.example" "$MOCK_STATE/ody4/"
+out="$(rig-ai odysseus-setup "$MOCK_STATE/ody4" 2>&1)"; expect_has "re-run on another commit says what rig-os recommends" "$out" "recommends 0123abcd0123"
+touch "$MOCK_STATE/git-checkout-fail"; out="$(rig-ai odysseus-setup "$MOCK_STATE/ody5" 2>&1)"; rc=$?; rm -f "$MOCK_STATE/git-checkout-fail"
+expect_rc "setup still succeeds when the pin cannot be applied" 0 "$rc"; expect_has "and warns about it" "$out" "could not pin Odysseus"
 mkdir -p "$MOCK_STATE/ody3/.git"; printf 'LLM_HOST=localhost\nAPP_BIND=0.0.0.0' > "$MOCK_STATE/ody3/.env"
 out="$(rig-ai odysseus-setup "$MOCK_STATE/ody3" 2>&1)"
 expect_has "setup warns about a LAN-wide bind" "$out" "Warning: APP_BIND=0.0.0.0"
 expect_has "setup keeps your own APP_BIND" "$(cat "$MOCK_STATE/ody3/.env")" "APP_BIND=0.0.0.0"
-expect_has "setup adds missing binds on a new line" "$(sed -n 3p "$MOCK_STATE/ody3/.env")" "CHROMADB_BIND=127.0.0.1"
+expect_has "setup appends on a new line (no trailing newline in .env)" "$(sed -n 3p "$MOCK_STATE/ody3/.env")" "ODYSSEUS_IMAGE=ghcr.io/odysseus-dev/odysseus:1.0.3"
+expect_has "setup adds the missing binds" "$(sed -n 4p "$MOCK_STATE/ody3/.env")" "CHROMADB_BIND=127.0.0.1"
 
 section "Desktop menu entries (run each Exec line)"
 desktop="$ROOT/system_files/usr/share/applications/rig-ai.desktop"

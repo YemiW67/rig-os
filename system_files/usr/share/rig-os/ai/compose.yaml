@@ -1,6 +1,6 @@
 # rig-os local AI stack. Managed with:  rig-ai up | down | status | pause | resume
 #
-#   ollama  - model server on the RTX 5080, reachable at http://127.0.0.1:11434 from this PC
+#   ollama  - model server on the GPU, reachable at http://127.0.0.1:11434 from this PC
 #             and at http://ollama:11434 from other containers on the "rig-ai" network.
 #   kokoro  - optional text-to-speech (OpenAI-compatible /v1/audio/speech), started with
 #             "rig-ai up --voice". Third-party image (github.com/remsky/Kokoro-FastAPI);
@@ -13,7 +13,8 @@ name: rig-ai
 
 services:
   ollama:
-    image: docker.io/ollama/ollama:latest
+    # Pinned by tag and digest; Dependabot opens a PR when a newer release appears.
+    image: docker.io/ollama/ollama:0.40.22@sha256:d7edb5650ebf7affccf385e66c64dd65c73bb4d49b8d56f9d1250f5873ffcc06
     container_name: ollama
     restart: unless-stopped
     ports:
@@ -37,7 +38,7 @@ services:
 
   kokoro:
     profiles: [voice]
-    image: ghcr.io/remsky/kokoro-fastapi-gpu:latest
+    image: ghcr.io/remsky/kokoro-fastapi-gpu:v0.10.0@sha256:f027cfc59d7ae3cb283365248b3177c68d36bc5701c1385783a285262316687b
     container_name: kokoro
     restart: unless-stopped
     ports:

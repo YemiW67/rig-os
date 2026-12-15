@@ -2,7 +2,7 @@
 
 rig-os is your own Linux build: Bazzite (KDE, NVIDIA open driver) plus a local AI stack, built as a signed image by GitHub Actions from the files in this folder. You install stock Bazzite once, then switch it to your image. After that, every change you push becomes an OS update you can roll back.
 
-**Your PC:** Ryzen 7 9800X3D · MSI MAG X870E Tomahawk WiFi · RTX 5080 16 GB · 32 GB DDR5-6400 kit · Crucial P310 4 TB (Windows 11 on it).
+**Target PC:** an AMD Ryzen desktop with an NVIDIA RTX 50-series card (16 GB), dual-booting with Windows 11 on the same NVMe drive.
 
 ## What's in this folder
 
@@ -37,19 +37,19 @@ Run the check (it changes nothing):
 powershell -ExecutionPolicy Bypass -File .\windows\phase0-check.ps1
 ```
 
-On 11 Dec 2026 it reported: UEFI, Secure Boot on, BitLocker off, Fast Startup off, 3.2 TB free. Still to do:
+It reports firmware mode, Secure Boot, BitLocker, Fast Startup, RAM speed, free space and the size of the Windows EFI partition. Then:
 
 1. **Full backup** of the drive to an external disk (an image backup, not just files).
-2. **Enable EXPO** in the MSI BIOS. Your RAM runs at 4800 instead of 6400, which also slows any AI model that spills into system RAM. Stress-test memory in Windows afterwards.
-3. **In the BIOS, also:** set IOMMU to *Enabled* (Easy Anti-Cheat on Linux needs it), and leave Secure Boot *on*. Plug your monitors into the RTX 5080. Leave the iGPU on for now; if you get a black screen at Linux boot, disable it (*Integrated Graphics*).
-4. **Shrink C:**: `diskmgmt.msc` → right-click C: → *Shrink Volume*. 2.5–3 TB for Linux is the plan (enter the amount in MB, e.g. `2800000`). Leave the space *unallocated*.
+2. **Enable EXPO** in the BIOS if the check shows the RAM running below its rated speed. Slow RAM also slows any AI model that spills into system RAM. Stress-test memory in Windows afterwards.
+3. **In the BIOS, also:** set IOMMU to *Enabled* (Easy Anti-Cheat on Linux needs it), and leave Secure Boot *on*. Plug your monitors into the NVIDIA card. Leave the iGPU on for now; if you get a black screen at Linux boot, disable it (*Integrated Graphics*).
+4. **Shrink C:**: `diskmgmt.msc` → right-click C: → *Shrink Volume*. Give Linux at least 300 GB, more if you keep many models and games (the amount is entered in MB, e.g. `1000000` for about 1 TB). Leave the space *unallocated*.
 5. **Optional, clock:** Linux keeps the hardware clock in UTC and Windows in local time, so one of them shows the wrong time after switching. To fix it on the Windows side, run this once in an Administrator PowerShell:
 
    ```powershell
    reg add "HKLM\System\CurrentControlSet\Control\TimeZoneInformation" /v RealTimeIsUniversal /t REG_DWORD /d 1 /f
    ```
 
-Your Windows EFI partition is only 100 MB, so in Phase 2 you'll create a separate one for Linux.
+Windows usually makes a 100 MB EFI partition, too small to share. If the check reports one under 500 MB, create a separate EFI partition for Linux in Phase 2.
 
 ## Phase 1 — Push your image repository to GitHub
 
@@ -89,16 +89,16 @@ The image rebuilds every day (10:05 UTC), so Bazzite's updates flow into it auto
 ## Phase 2 — Install Bazzite, then switch to rig-os
 
 1. At https://bazzite.gg pick **Desktop → NVIDIA (RTX 16xx and newer / open driver) → KDE** and download the ISO. Write it to a USB stick with Fedora Media Writer.
-2. Boot the stick (MSI boot menu: **F11**). Secure Boot stays on.
+2. Boot the stick from the firmware boot menu (**F11** on MSI boards, **F8** on ASUS, **F12** on Gigabyte). Secure Boot stays on.
 3. In the installer, under **Installation Destination**, choose the Crucial drive and **custom/advanced partitioning**. **Don't touch the Windows partitions.** In the free space create:
-   - `/boot/efi`: 1 GiB, EFI System Partition (a new one, not Windows' 100 MB one)
+   - `/boot/efi`: 1 GiB, EFI System Partition (a new one, not the Windows one)
    - `/boot`: 2 GiB, ext4
    - `/`: the rest, btrfs
 
    Bazzite's dual-boot guide at https://docs.bazzite.gg has screenshots of these screens.
 4. After the first boot, enroll the NVIDIA signing key: `ujust enroll-secure-boot-key`. Reboot, choose **Enroll MOK** in the blue MokManager screen, and enter the password `universalblue`. Then `nvidia-smi` should show the RTX 5080.
 
-   If MokManager never appears, the usual workaround is to turn Secure Boot off, enroll, and turn it back on. That's safe for you only because BitLocker is off. If you ever turn BitLocker on, have the recovery key ready first.
+   If MokManager never appears, the usual workaround is to turn Secure Boot off, enroll, and turn it back on. Turning Secure Boot off trips BitLocker, so if BitLocker is on, have the recovery key ready first.
 5. Switch to your image:
 
    ```bash
@@ -106,14 +106,14 @@ The image rebuilds every day (10:05 UTC), so Bazzite's updates flow into it auto
    systemctl reboot
    ```
 
-   `sudo bootc status` should now show `rig-os`. To start Windows, use the F11 boot menu or the BIOS boot order.
+   `sudo bootc status` should now show `rig-os`. To start Windows, use the firmware boot menu or the BIOS boot order.
 
 ## Phase 3 — One-time setup and the AI runtime
 
 ```bash
 rig-setup                     # docker group + checks (asks for sudo)
 # log out and back in
-rig-ai up                     # start Ollama on the RTX 5080
+rig-ai up                     # start Ollama on the GPU
 rig-ai pull gpt-oss:20b       # daily model, ~14 GB: fills the card
 rig-ai pull qwen3:14b         # alternative daily model
 rig-ai pull qwen2.5:7b        # small model that can stay loaded beside light games
@@ -159,7 +159,7 @@ The override file sets `LLM_HOST=ollama` and `OLLAMA_BASE_URL=http://ollama:1143
 Check that:
 
 - [ ] `mokutil --sb-state` says Secure Boot is enabled.
-- [ ] Windows still boots from F11.
+- [ ] Windows still boots from the boot menu.
 - [ ] `nvidia-smi` shows the 620-series driver, and `rig-ai status` shows the model in VRAM.
 - [ ] After suspend and resume, `rig-ai status` still shows GPU use (not CPU).
 - [ ] Launching a game with `rig-game` frees the GPU (`nvidia-smi` in another terminal).

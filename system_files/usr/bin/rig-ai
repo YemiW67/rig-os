@@ -1,5 +1,5 @@
 #!/bin/bash
-# rig-ai: run the local AI stack and hand the RTX 5080 back and forth with games.
+# rig-ai: run the local AI stack and hand the GPU back and forth with games.
 set -euo pipefail
 
 # Paths can be overridden for testing; the defaults are where the image installs them.
@@ -26,6 +26,9 @@ PAUSE_MARK="$STATE_DIR/rig-ai.paused"   # container names that "pause" stopped
 GAME_COUNT="$STATE_DIR/rig-ai.games"    # games currently running under rig-game
 GAME_PAUSED="$STATE_DIR/rig-ai.game-paused"  # set when a game (not you) paused the stack
 QUIET="${RIG_QUIET:-0}"
+# Odysseus (the assistant) is pinned to a reviewed commit and image; bump both together.
+ODYSSEUS_REF="${RIG_ODYSSEUS_REF:-57c3bcea9fab5a45b3b5a3f6b122cc7fa8471f16}"   # dev branch, 2026-12-11
+ODYSSEUS_IMAGE="${RIG_ODYSSEUS_IMAGE:-ghcr.io/odysseus-dev/odysseus:1.0.3@sha256:5117c5e07e5976095ce213e601277ff372e0387a67de34c5fd59a3de723e6113}"
 
 usage() {
     cat <<'EOF'
@@ -272,22 +275,40 @@ cmd_pull() {
     fi
 }
 
+# env_default <file> <VAR> <value>: add VAR=value to a .env file unless VAR is already
+# set there; prints the existing value when there is one.
+env_default() {
+    local value
+    value="$(sed -n "s/^$2=//p" "$1" | tail -n 1)"
+    if [ -z "$value" ]; then
+        [ -z "$(tail -c 1 "$1")" ] || echo >> "$1"
+        echo "$2=$3" >> "$1"
+    else
+        printf '%s\n' "$value"
+    fi
+}
+
 cmd_odysseus_setup() {
     require_docker
-    local dir="${1:-$HOME/odysseus}" override
+    local dir="${1:-$HOME/odysseus}" override head
     if [ ! -d "$dir/.git" ]; then
         git clone https://github.com/odysseus-dev/odysseus.git "$dir"
+        # Pin the checkout to a reviewed commit; rig-os updates move it forward.
+        git -C "$dir" checkout --quiet --detach "$ODYSSEUS_REF" \
+            || echo "Warning: could not pin Odysseus to ${ODYSSEUS_REF:0:12}; using its default branch." >&2
+    else
+        head="$(git -C "$dir" rev-parse HEAD 2>/dev/null || true)"
+        [ "$head" = "$ODYSSEUS_REF" ] || echo "Note: $dir is at ${head:0:12}; rig-os recommends ${ODYSSEUS_REF:0:12}." >&2
     fi
     [ -f "$dir/.env" ] || cp "$dir/.env.example" "$dir/.env"
+    # Pin the app image (its "latest" tag moves on every upstream push).
+    env_default "$dir/.env" ODYSSEUS_IMAGE "$ODYSSEUS_IMAGE" >/dev/null
     # Keep every port Odysseus publishes on this PC only, even if its defaults change.
     # Docker-published ports bypass the firewall, so a LAN-wide bind is worth a warning.
     local var value
     for var in APP_BIND CHROMADB_BIND NTFY_BIND; do
-        value="$(sed -n "s/^$var=//p" "$dir/.env" | tail -n 1)"
-        if [ -z "$value" ]; then
-            [ -z "$(tail -c 1 "$dir/.env")" ] || echo >> "$dir/.env"
-            echo "$var=127.0.0.1" >> "$dir/.env"
-        elif [ "$value" != 127.0.0.1 ] && [ "$value" != localhost ]; then
+        value="$(env_default "$dir/.env" "$var" 127.0.0.1)"
+        if [ -n "$value" ] && [ "$value" != 127.0.0.1 ] && [ "$value" != localhost ]; then
             echo "Warning: $var=$value in $dir/.env makes Odysseus reachable from other machines." >&2
         fi
     done
@@ -303,6 +324,7 @@ cmd_odysseus_setup() {
     ensure_network
     cat <<EOF
 Odysseus is ready in $dir (connected to Ollama through $override).
+Pinned version:              ${ODYSSEUS_IMAGE%%@*}
 
 Start it and open it with:   rig-ai open
 First admin password:        cd "$dir" && docker compose logs odysseus

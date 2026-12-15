@@ -56,9 +56,40 @@ curl -fsS -o /dev/null "https://nvidia.github.io/libnvidia-container/stable/rpm/
 repomd="$(curl -fsS "https://nvidia.github.io/libnvidia-container/stable/rpm/x86_64/repodata/repomd.xml" 2>/dev/null)"
 if grep -q primary <<<"$repomd"; then ok "x86_64 repodata present"; else bad "x86_64 repodata missing"; fi
 
-echo "== Container images (AI stack) =="
-dockerhub ollama/ollama latest && ok "docker.io/ollama/ollama:latest" || bad "docker.io/ollama/ollama:latest not found"
-ghcr remsky/kokoro-fastapi-gpu latest && ok "ghcr.io/remsky/kokoro-fastapi-gpu:latest" || bad "ghcr.io/remsky/kokoro-fastapi-gpu:latest not found (voice profile)"
+echo "== Container images (AI stack, pinned by tag and digest) =="
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+# image_digest <registry> <repo> <tag> <token-url>: prints the manifest digest of a tag
+image_digest() {
+    local token
+    token="$(curl -fsS "$4" | json 'o.token || o.access_token')" || return 1
+    curl -fsSI -H "Authorization: Bearer $token" -H "Accept: $MANIFEST_ACCEPT" "https://$1/v2/$2/manifests/$3" \
+        | tr -d '\r' | awk 'tolower($1)=="docker-content-digest:"{print $2}'
+}
+check_pinned() {  # <registry-host/repo:tag@sha256:...> <label>
+    local image="$1" ref repo tag digest path fn tokurl host latest
+    ref="${image%%@*}"; digest=""; [ "$ref" != "$image" ] && digest="${image#*@}"
+    repo="${ref%%:*}"; tag="${ref##*:}"
+    case "$repo" in
+        docker.io/*) host=registry-1.docker.io; path="${repo#docker.io/}"; fn=dockerhub; tokurl="https://auth.docker.io/token?service=registry.docker.io&scope=repository:$path:pull" ;;
+        ghcr.io/*)   host=ghcr.io; path="${repo#ghcr.io/}"; fn=ghcr; tokurl="https://ghcr.io/token?scope=repository:$path:pull" ;;
+        *) soft "$image: registry not checked"; return ;;
+    esac
+    $fn "$path" "$tag" && ok "$ref exists" || bad "$ref not found$2"
+    if [ -n "$digest" ]; then
+        $fn "$path" "$digest" && ok "  pinned digest still served" || bad "  pinned digest of $repo missing: re-pin it"
+        latest="$(image_digest "$host" "$path" latest "$tokurl")"
+        [ -z "$latest" ] || [ "$latest" = "$digest" ] || soft "  newer $repo available (latest differs from the pin)"
+    fi
+}
+while read -r image; do check_pinned "$image"; done < <(sed -n 's/^ *image: *//p' "$ROOT/system_files/usr/share/rig-os/ai/compose.yaml")
+# shellcheck disable=SC2016  # the single-quoted $ is a literal for sed
+ody_image="$(sed -n 's/^ODYSSEUS_IMAGE="\${RIG_ODYSSEUS_IMAGE:-\(.*\)}"$/\1/p' "$ROOT/system_files/usr/bin/rig-ai")"
+# shellcheck disable=SC2016
+ody_ref="$(sed -n 's/^ODYSSEUS_REF="\${RIG_ODYSSEUS_REF:-\([0-9a-f]*\)}".*/\1/p' "$ROOT/system_files/usr/bin/rig-ai")"
+[ -n "$ody_image" ] && check_pinned "$ody_image" " (pinned in rig-ai)" || bad "could not read ODYSSEUS_IMAGE from rig-ai"
+if [ -n "$ody_ref" ]; then
+    curl -fsS -o /dev/null -I "https://github.com/odysseus-dev/odysseus/commit/$ody_ref" && ok "Odysseus commit ${ody_ref:0:12} exists" || bad "Odysseus commit ${ody_ref:0:12} not found"
+else bad "could not read ODYSSEUS_REF from rig-ai"; fi
 
 echo "== Ollama models named in SETUP.md =="
 for m in gpt-oss:20b qwen3:14b qwen2.5:7b nomic-embed-text:latest; do
