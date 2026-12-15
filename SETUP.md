@@ -23,6 +23,7 @@ rig-os is your own Linux build: Bazzite (KDE, NVIDIA open driver) plus a local A
 | `tests/` | Test suite (mock Linux environment) and upstream checks; see "Testing" below |
 | `.github/workflows/test.yml` | Runs the tests on GitHub on every push and daily |
 | `windows/phase0-check.ps1` | Read-only readiness check in Windows |
+| `windows/write-usb.ps1` | Writes the Bazzite installer to a USB stick and verifies it byte for byte (no third-party tool needed) |
 
 Bazzite already provides NTSYNC (`ntsync-autoload`), GameMode, the `sched_ext` schedulers and the NVIDIA container CDI service, so rig-os doesn't add them again.
 
@@ -89,9 +90,19 @@ The image rebuilds every day (10:05 UTC), so Bazzite's updates flow into it auto
 
 ## Phase 2 — Install Bazzite, then switch to rig-os
 
-1. At https://bazzite.gg pick **Desktop → NVIDIA (RTX 16xx and newer / open driver) → KDE** and download the ISO. Write it to a USB stick with Fedora Media Writer.
+1. Download the installer, check it, and write it to a USB stick of 16 GB or more (the stick is wiped). In PowerShell, inside this folder:
+
+   ```powershell
+   curl.exe -L -o "$env:USERPROFILE\Downloads\bazzite-nvidia-open-stable-amd64.iso" https://download.bazzite.gg/bazzite-nvidia-open-stable-amd64.iso
+   curl.exe -L -o "$env:USERPROFILE\Downloads\bazzite-nvidia-open-stable-amd64.iso-CHECKSUM" https://download.bazzite.gg/bazzite-nvidia-open-stable-amd64.iso-CHECKSUM
+   Get-FileHash "$env:USERPROFILE\Downloads\bazzite-nvidia-open-stable-amd64.iso"   # must equal the hash in the -CHECKSUM file
+   Get-Disk | Where-Object BusType -eq USB                                         # note the stick's disk number
+   .\windows\write-usb.ps1 -DiskNumber <number> -Image "$env:USERPROFILE\Downloads\bazzite-nvidia-open-stable-amd64.iso"
+   ```
+
+   The image is about 7.5 GB. The script asks Windows for administrator rights once, refuses any disk that is not on the USB bus, and reads the stick back afterwards to prove it matches. If Windows then offers to format the stick, click Cancel. (Fedora Media Writer or Rufus in DD mode do the same job if you prefer a graphical tool.)
 2. Boot the stick from the firmware boot menu (**F11** on MSI boards, **F8** on ASUS, **F12** on Gigabyte). Secure Boot stays on.
-3. In the installer, under **Installation Destination**, choose the Crucial drive and **custom/advanced partitioning**. **Don't touch the Windows partitions.** In the free space create:
+3. In the installer, under **Installation Destination**, choose the NVMe drive that holds Windows and **custom/advanced partitioning**. **Don't touch the Windows partitions.** In the free space create:
    - `/boot/efi`: 1 GiB, EFI System Partition (a new one, not the Windows one)
    - `/boot`: 2 GiB, ext4
    - `/`: the rest, btrfs
