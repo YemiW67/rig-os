@@ -1,0 +1,6 @@
+# Tell the container tools (bootc, skopeo, podman) where rig-os's cosign signatures
+# live: next to the image on ghcr.io, as sigstore attachments. The matching
+# signature requirement is added to /etc/containers/policy.json by build.sh.
+docker:
+  ghcr.io/yemiw67/rig-os:
+    use-sigstore-attachments: true

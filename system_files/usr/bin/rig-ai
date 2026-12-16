@@ -1,5 +1,5 @@
 #!/bin/bash
-# rig-ai: run the local AI stack and hand the RTX 5080 back and forth with games.
+# rig-ai: run the local AI stack and hand the GPU back and forth with games.
 set -euo pipefail
 
 # Paths can be overridden for testing; the defaults are where the image installs them.
@@ -9,13 +9,29 @@ NETWORK=rig-ai
 PROJECT=rig-ai
 OLLAMA_URL="${OLLAMA_URL:-http://127.0.0.1:11434}"
 ASSISTANT_URL="${RIG_ASSISTANT_URL:-http://localhost:7011}"
-STATE_DIR="${XDG_RUNTIME_DIR:-/tmp/rig-ai-$(id -u)}"
+if [ -n "${XDG_RUNTIME_DIR:-}" ]; then
+    STATE_DIR="$XDG_RUNTIME_DIR"
+else
+    # No per-user runtime folder (cron, su, ssh): use a private one in /tmp, and refuse
+    # one that another account created first or replaced with a symlink.
+    STATE_DIR="/tmp/rig-ai-$(id -u)"
+    mkdir -m 700 "$STATE_DIR" 2>/dev/null || true
+    if [ -L "$STATE_DIR" ] || [ ! -d "$STATE_DIR" ] || [ ! -O "$STATE_DIR" ]; then
+        echo "rig-ai: $STATE_DIR is not a folder you own; refusing to use it." >&2
+        exit 1
+    fi
+fi
 CONFIG_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/rig-ai/config"
 PAUSE_MARK="$STATE_DIR/rig-ai.paused"   # container names that "pause" stopped
 GAME_COUNT="$STATE_DIR/rig-ai.games"    # games currently running under rig-game
 GAME_PAUSED="$STATE_DIR/rig-ai.game-paused"  # set when a game (not you) paused the stack
 QUIET="${RIG_QUIET:-0}"
-mkdir -p "$STATE_DIR" 2>/dev/null || true
+# Containers run in your own rootless Podman; the docker CLI reaches it through this
+# socket. Login sessions get the same value from /usr/lib/environment.d.
+export DOCKER_HOST="${DOCKER_HOST:-unix://${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/podman/podman.sock}"
+# Odysseus (the assistant) is pinned to a reviewed commit and image; bump both together.
+ODYSSEUS_REF="${RIG_ODYSSEUS_REF:-57c3bcea9fab5a45b3b5a3f6b122cc7fa8471f16}"   # dev branch, 2026-12-11
+ODYSSEUS_IMAGE="${RIG_ODYSSEUS_IMAGE:-ghcr.io/odysseus-dev/odysseus:1.0.3@sha256:5117c5e07e5976095ce213e601277ff372e0387a67de34c5fd59a3de723e6113}"
 
 usage() {
     cat <<'EOF'
@@ -69,8 +85,8 @@ run() {
 dc() { docker compose -f "$COMPOSE_FILE" "$@"; }
 
 require_docker() {
-    command -v docker >/dev/null 2>&1 || die "Docker is not installed. Is this the rig-os image? (sudo bootc status)"
-    docker info >/dev/null 2>&1 || die "Docker isn't reachable. Run 'rig-setup', then log out and back in."
+    command -v docker >/dev/null 2>&1 || die "The docker CLI is not installed. Is this the rig-os image? (sudo bootc status)"
+    docker info >/dev/null 2>&1 || die "The container service isn't running. Run 'rig-setup' once; if it still fails, log out and back in (or: systemctl --user start podman.socket)."
 }
 
 ensure_network() {
@@ -262,13 +278,43 @@ cmd_pull() {
     fi
 }
 
+# env_default <file> <VAR> <value>: add VAR=value to a .env file unless VAR is already
+# set there; prints the existing value when there is one.
+env_default() {
+    local value
+    value="$(sed -n "s/^$2=//p" "$1" | tail -n 1)"
+    if [ -z "$value" ]; then
+        [ -z "$(tail -c 1 "$1")" ] || echo >> "$1"
+        echo "$2=$3" >> "$1"
+    else
+        printf '%s\n' "$value"
+    fi
+}
+
 cmd_odysseus_setup() {
     require_docker
-    local dir="${1:-$HOME/odysseus}" override
+    local dir="${1:-$HOME/odysseus}" override head
     if [ ! -d "$dir/.git" ]; then
         git clone https://github.com/odysseus-dev/odysseus.git "$dir"
+        # Pin the checkout to a reviewed commit; rig-os updates move it forward.
+        git -C "$dir" checkout --quiet --detach "$ODYSSEUS_REF" \
+            || echo "Warning: could not pin Odysseus to ${ODYSSEUS_REF:0:12}; using its default branch." >&2
+    else
+        head="$(git -C "$dir" rev-parse HEAD 2>/dev/null || true)"
+        [ "$head" = "$ODYSSEUS_REF" ] || echo "Note: $dir is at ${head:0:12}; rig-os recommends ${ODYSSEUS_REF:0:12}." >&2
     fi
     [ -f "$dir/.env" ] || cp "$dir/.env.example" "$dir/.env"
+    # Pin the app image (its "latest" tag moves on every upstream push).
+    env_default "$dir/.env" ODYSSEUS_IMAGE "$ODYSSEUS_IMAGE" >/dev/null
+    # Keep every port Odysseus publishes on this PC only, even if its defaults change.
+    # Docker-published ports bypass the firewall, so a LAN-wide bind is worth a warning.
+    local var value
+    for var in APP_BIND CHROMADB_BIND NTFY_BIND; do
+        value="$(env_default "$dir/.env" "$var" 127.0.0.1)"
+        if [ -n "$value" ] && [ "$value" != 127.0.0.1 ] && [ "$value" != localhost ]; then
+            echo "Warning: $var=$value in $dir/.env makes Odysseus reachable from other machines." >&2
+        fi
+    done
     # Name the override after whichever compose file Odysseus uses, so compose loads it automatically.
     if [ -f "$dir/compose.yaml" ] || [ -f "$dir/compose.yml" ]; then
         override=compose.override.yaml
@@ -281,6 +327,7 @@ cmd_odysseus_setup() {
     ensure_network
     cat <<EOF
 Odysseus is ready in $dir (connected to Ollama through $override).
+Pinned version:              ${ODYSSEUS_IMAGE%%@*}
 
 Start it and open it with:   rig-ai open
 First admin password:        cd "$dir" && docker compose logs odysseus

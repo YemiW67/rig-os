@@ -1,0 +1,12 @@
+#!/bin/bash
+# Mock systemd-run: log the call, then run the command after --on-active seconds.
+echo "systemd-run $*" >> "$MOCK_STATE/calls.log"
+delay=0
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --on-active=*) delay="${1#--on-active=}"; shift ;;
+        --*) shift ;;
+        *) break ;;
+    esac
+done
+( sleep "$delay"; "$@" ) >/dev/null 2>&1 &

@@ -1,4 +1,4 @@
-# rig-os: a custom Bazzite image for a Ryzen 7 9800X3D + RTX 5080 gaming and local-AI PC.
+# rig-os: a custom Bazzite image for an AMD Ryzen + NVIDIA RTX 50-series gaming and local-AI PC.
 # Built with Universal Blue's image-template (https://github.com/ublue-os/image-template).
 
 # Build scripts and overlay files are mounted during the build, not copied into the final image.

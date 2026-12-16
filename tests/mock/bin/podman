@@ -1,0 +1,5 @@
+#!/bin/bash
+# Mock podman: logs the call, then behaves like the mock docker (rootless Podman
+# serves the same API and the same container state).
+echo "podman $*" >> "$MOCK_STATE/calls.log"
+exec "$(dirname "$0")/docker" "$@"

@@ -65,7 +65,7 @@ foreach ($d in $dimms) {
     }
 }
 if ($belowRating) {
-    $actions.Add('Enable EXPO in the MSI BIOS (OC / Memory settings), then stress-test memory in Windows before going further.')
+    $actions.Add('Enable EXPO in the BIOS (OC / Memory settings), then stress-test memory in Windows before going further.')
 }
 
 # 5. Disk space for Linux

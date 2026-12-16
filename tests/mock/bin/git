@@ -1,12 +1,20 @@
 #!/bin/bash
-# Mock git: "git clone <url> <dir>" makes a minimal Odysseus checkout.
+# Mock git: "clone" makes a minimal Odysseus checkout; "-C dir checkout/rev-parse" track a pinned ref.
 echo "git $*" >> "$MOCK_STATE/calls.log"
+if [ "$1" = -C ]; then
+    dir="$2"; shift 2
+    case "$1" in
+        checkout) [ ! -e "$MOCK_STATE/git-checkout-fail" ] || exit 1; echo "${@: -1}" > "$dir/.git/HEAD-mock"; exit 0 ;;
+        rev-parse) cat "$dir/.git/HEAD-mock" 2>/dev/null || echo 0000000000000000000000000000000000000000; exit 0 ;;
+        *) echo "mock git: unsupported $*" >&2; exit 2 ;;
+    esac
+fi
 [ "$1" = clone ] || { echo "mock git: unsupported $*" >&2; exit 2; }
 dir="$3"; mkdir -p "$dir/.git"
 cat > "$dir/${MOCK_ODYSSEUS_COMPOSE_NAME:-docker-compose.yml}" <<'YML'
 services:
   odysseus:
-    image: ghcr.io/odysseus-dev/odysseus:latest
+    image: ${ODYSSEUS_IMAGE:-ghcr.io/odysseus-dev/odysseus:latest}
     ports:
       - "127.0.0.1:7011:7000"
     environment:

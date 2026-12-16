@@ -1,2 +1,7 @@
 #!/bin/bash
-if [ "$1" = "-u" ] && [ -n "${MOCK_UID:-}" ]; then echo "$MOCK_UID"; else /usr/bin/id "$@"; fi
+# Mock id: MOCK_UID stands in for "id -u"; the test user "gamer" is uid 1000.
+case "${1:-}" in
+    -u)  if [ -n "${2:-}" ]; then echo 1000; elif [ -n "${MOCK_UID:-}" ]; then echo "$MOCK_UID"; else /usr/bin/id -u; fi ;;
+    -nu) echo gamer ;;
+    *)   /usr/bin/id "$@" ;;
+esac
