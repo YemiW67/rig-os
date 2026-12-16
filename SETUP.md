@@ -24,6 +24,7 @@ rig-os is your own Linux build: Bazzite (KDE, NVIDIA open driver) plus a local A
 | `.github/workflows/test.yml` | Runs the tests on GitHub on every push and daily |
 | `windows/phase0-check.ps1` | Read-only readiness check in Windows |
 | `windows/backup-windows-image.ps1` | Full Windows system-image backup (C: + EFI + recovery) onto an external drive, with Windows's own tool |
+| `windows/shrink-c.ps1` | Shrinks C: to leave unallocated space for Linux, as far as Windows allows |
 | `windows/write-usb.ps1` | Writes the Bazzite installer to a USB stick and verifies it byte for byte (no third-party tool needed) |
 
 Bazzite already provides NTSYNC (`ntsync-autoload`), GameMode, the `sched_ext` schedulers and the NVIDIA container CDI service, so rig-os doesn't add them again.
@@ -45,7 +46,7 @@ It reports firmware mode, Secure Boot, BitLocker, Fast Startup, RAM speed, free 
 1. **Full backup** of the drive to an external disk (an image backup, not just files). Plug in an external drive with at least 1.2 times the space C: uses and run `.\windows\backup-windows-image.ps1 -TargetDrive E` (an NTFS drive with room) or `-FormatDisk <number>` (an empty disk to wipe and format first; `Get-Disk` shows the numbers). It asks for administrator rights once and takes one to four hours; Windows recovery media can restore the result to a blank disk.
 2. **Enable EXPO** in the BIOS if the check shows the RAM running below its rated speed. Slow RAM also slows any AI model that spills into system RAM. Stress-test memory in Windows afterwards.
 3. **In the BIOS, also:** set IOMMU to *Enabled* (Easy Anti-Cheat on Linux needs it), and leave Secure Boot *on*. Plug your monitors into the NVIDIA card. Leave the iGPU on for now; if you get a black screen at Linux boot, disable it (*Integrated Graphics*).
-4. **Shrink C:**: `diskmgmt.msc` → right-click C: → *Shrink Volume*. Give Linux at least 300 GB, more if you keep many models and games (the amount is entered in MB, e.g. `1000000` for about 1 TB). Leave the space *unallocated*.
+4. **Shrink C:** to leave *unallocated* space for Linux: `.\windows\shrink-c.ps1 -LinuxTB 2.5` (asks for administrator rights once; keeps every file; frees as much as Windows allows if unmovable files limit it). Give Linux at least 300 GB, more if you keep many models and games. By hand: `diskmgmt.msc` → right-click C: → *Shrink Volume*.
 5. **Optional, clock:** Linux keeps the hardware clock in UTC and Windows in local time, so one of them shows the wrong time after switching. To fix it on the Windows side, run this once in an Administrator PowerShell:
 
    ```powershell
