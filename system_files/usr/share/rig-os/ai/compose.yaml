@@ -39,7 +39,7 @@ services:
 
   kokoro:
     profiles: [voice]
-    image: ghcr.io/remsky/kokoro-fastapi-gpu:v0.10.0@sha256:f027cfc59d7ae3cb283365248b3177c68d36bc5701c1385783a285262316687b
+    image: ghcr.io/remsky/kokoro-fastapi-gpu:v0.12.0@sha256:3f9977dc63c0baf7f7035278a9fbee02c1cfab9f8bf4a8a907b4ae494d956500
     container_name: kokoro
     restart: unless-stopped
     ports:
